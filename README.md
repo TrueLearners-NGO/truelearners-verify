@@ -14,12 +14,22 @@ A small Flask + discord.py service that links a Discord user to a single-tenant 
 
 1. Create a Discord application and bot in the Discord Developer Portal.
 2. Enable the **Server Members Intent** for the bot.
-3. Invite it to the TL server with `Manage Roles`, `View Channels`, and `Send Messages`. Put the bot's highest role above `Unverified`, `Interested`, and `Verified Member`.
+3. Invite it to the TL server with `Manage Roles`, `View Channels`, `Send Messages`, `Read Message History`, and (if you want automatic #verify creation) `Manage Channels`. Put the bot's highest role above `Unverified`, `Interested`, and `Verified Member`.
 4. Create these roles and copy their IDs: `Unverified`, `Interested`, `Verified Member`.
 5. Create a Microsoft Entra app registration. Select **Accounts in this organizational directory only** (single tenant). Add a Web redirect URI matching `MICROSOFT_REDIRECT_URI`. Create a client secret and record the tenant ID, client ID, and secret value.
 6. In the Discord application's OAuth2 settings, add the exact `DISCORD_REDIRECT_URI`.
 7. Deploy this folder to Render as a Web Service. Set every variable in `.env.example` in Render's environment settings. Use the same exact Render hostname in `PUBLIC_BASE_URL`, `DISCORD_REDIRECT_URI`, and `MICROSOFT_REDIRECT_URI`.
 8. In Discord, set the server's default permissions so `@everyone` and `Unverified` can only see the verification/welcome channel. Give `Interested` access only to the limited community channels. Give `Verified Member` the normal member permissions. Keep staff/board channels restricted to their separate roles.
+
+## Discord channel setup
+
+- The bot looks for a text channel named `#verify`; if it cannot find one, it attempts to create it. It posts one portal message and checks recent history before posting again.
+- The bot looks for `#general` for Zoom reminders. You can set `GENERAL_CHANNEL_ID` and `VERIFY_CHANNEL_ID` in Render to target exact channels.
+- The bot needs `Manage Channels` only if you want it to create `#verify`. It also needs `View Channel`, `Send Messages`, and `Read Message History` in both channels.
+
+## Zoom meeting reminders
+
+Set up a Zoom **Server-to-Server OAuth** app for the shared TrueLearners Zoom account. Grant the meeting-read scope required for listing scheduled meetings (typically `meeting:read:meeting:admin`), activate the app, then add its Account ID, Client ID, and Client Secret to Render as `ZOOM_ACCOUNT_ID`, `ZOOM_CLIENT_ID`, and `ZOOM_CLIENT_SECRET`. Set `ZOOM_USER_ID=me` if the shared Zoom account itself owns the meetings, or set it to the account's Zoom user ID. The bot checks scheduled meetings every minute and posts in `#general` 15 minutes before start. Change `ZOOM_REMINDER_MINUTES` to adjust the lead time. Reminders are deduplicated by checking recent bot messages in the channel. If the Zoom credentials are blank, Zoom reminders remain disabled and the Discord bot still runs.
 
 ## Local development
 
