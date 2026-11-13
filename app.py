@@ -896,6 +896,13 @@ def start_discord_bot():
         print("Discord bot background thread started.")
 
 
+@app.before_request
+def start_discord_bot_after_http_request_arrives():
+    # Gunicorn has already bound the web port before it can dispatch a request.
+    # Start the Discord client lazily here so bot startup cannot delay port detection.
+    start_discord_bot()
+
+
 if __name__ == "__main__":
     start_discord_bot()
     port = int(os.getenv("PORT", "10000"))
