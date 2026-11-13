@@ -39,3 +39,18 @@ services:
         sync: false
       - key: PUBLIC_BASE_URL
         sync: false
+
+      - key: GENERAL_CHANNEL_ID
+        sync: false
+      - key: VERIFY_CHANNEL_ID
+        sync: false
+      - key: ZOOM_ACCOUNT_ID
+        sync: false
+      - key: ZOOM_CLIENT_ID
+        sync: false
+      - key: ZOOM_CLIENT_SECRET
+        sync: false
+      - key: ZOOM_USER_ID
+        value: me
+      - key: ZOOM_REMINDER_MINUTES
+        value: "15"
