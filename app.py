@@ -84,16 +84,157 @@ def microsoft_client():
 
 
 PAGE = """
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>TrueLearners Verify</title><style>
-*{box-sizing:border-box}body{margin:0;background:#f5f6fa;color:#202433;font:16px Arial,sans-serif;display:grid;min-height:100vh;place-items:center;padding:24px}
-main{background:white;width:min(100%,470px);padding:34px;border-radius:18px;box-shadow:0 12px 40px #17203312;text-align:center}
-h1{margin:0 0 10px;font-size:27px}p{line-height:1.55;color:#5d6473}.sub{font-size:13px;color:#737b89;margin-top:24px}
-a.btn{display:block;text-decoration:none;padding:14px 18px;border-radius:10px;margin:12px 0;font-weight:700}
-.primary{background:#5865f2;color:white}.secondary{border:1px solid #d8dce5;color:#303746}.mark{font-size:38px;margin-bottom:12px}.error{background:#fff0f0;color:#a52b2b;padding:12px;border-radius:9px}
-</style></head><body><main><div class="mark">📚</div><h1>TrueLearners</h1><p>{{ message }}</p>
-{% if show_buttons %}<a class="btn primary" href="{{ url_for('start_verification') }}">Verify with Microsoft</a><a class="btn secondary" href="{{ url_for('start_interest') }}">I'm Interested</a>{% endif %}
-{% if error %}<div class="error">{{ error }}</div>{% endif %}<div class="sub">Official TrueLearners community verification</div></main></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#fff8e9">
+<meta name="description" content="Official TrueLearners community verification portal.">
+<title>Community Verification | TrueLearners</title>
+<style>
+:root {
+  color-scheme: light;
+  --ink: #252b3a;
+  --muted: #687080;
+  --orange: #f39a32;
+  --orange-dark: #dc791d;
+  --yellow: #ffd76a;
+  --cream: #fff9ed;
+  --line: #f0e7d7;
+  --white: #ffffff;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  padding: 28px 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink);
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background:
+    radial-gradient(ellipse at 12% 12%, rgba(255,215,106,.32), transparent 32%),
+    radial-gradient(ellipse at 88% 86%, rgba(243,154,50,.17), transparent 34%),
+    var(--cream);
+}
+.shell { width: min(100%, 510px); }
+.topbar {
+  display: flex; align-items: center; justify-content: center;
+  margin: 0 0 22px;
+}
+.brand { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ink); }
+.brand-mark {
+  width: 42px; height: 42px; display: grid; place-items: center;
+  border-radius: 14px; color: #55330e;
+  background: linear-gradient(145deg, #ffe58d, #ffbd57);
+  box-shadow: 0 5px 14px rgba(202,128,34,.16);
+}
+.brand-name { font-size: 21px; font-weight: 850; letter-spacing: -1px; }
+.brand-name span { color: var(--orange-dark); }
+.card {
+  position: relative; overflow: hidden;
+  padding: clamp(27px, 6vw, 42px);
+  border: 1px solid rgba(232,216,190,.85);
+  border-radius: 25px;
+  background: rgba(255,255,255,.94);
+  box-shadow: 0 22px 65px rgba(69,52,25,.09), 0 3px 10px rgba(69,52,25,.04);
+  text-align: center;
+}
+.card::before {
+  content: ""; position: absolute; inset: 0 0 auto; height: 6px;
+  background: linear-gradient(90deg, #ffd76a, #f39a32, #ffcf65);
+}
+.eyebrow {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 7px 11px; margin: 3px 0 18px;
+  border-radius: 999px; background: #fff5df; color: #96601e;
+  font-size: 11px; font-weight: 800; letter-spacing: .09em; text-transform: uppercase;
+}
+h1 { margin: 0; font-size: clamp(27px, 6vw, 34px); line-height: 1.12; letter-spacing: -1.2px; }
+.message { max-width: 390px; margin: 14px auto 24px; color: var(--muted); font-size: 15px; line-height: 1.7; }
+.actions { display: grid; gap: 11px; margin-top: 25px; }
+.btn {
+  min-height: 53px; display: flex; align-items: center; justify-content: center; gap: 10px;
+  padding: 14px 18px; border: 1px solid transparent; border-radius: 14px;
+  font: inherit; font-size: 14px; font-weight: 800; text-decoration: none;
+  transition: transform .18s ease, box-shadow .18s ease, background .18s ease;
+}
+.btn:hover { transform: translateY(-2px); }
+.btn:focus-visible, .brand:focus-visible, .footer a:focus-visible { outline: 3px solid #e7a13c; outline-offset: 3px; }
+.primary {
+  color: #38240d; background: linear-gradient(135deg, #ffdf7c, #ffbd58);
+  box-shadow: 0 7px 17px rgba(224,151,49,.22);
+}
+.primary:hover { box-shadow: 0 10px 22px rgba(224,151,49,.3); }
+.secondary { color: #41495a; background: #fff; border-color: #e8e3d9; }
+.secondary:hover { background: #fffaf0; border-color: #e8c98d; }
+.note {
+  display: flex; align-items: flex-start; gap: 10px; text-align: left;
+  margin-top: 22px; padding: 13px 14px; border-radius: 13px;
+  background: #fffaf0; color: #777064; font-size: 12px; line-height: 1.55;
+}
+.note strong { color: #55452d; }
+.error {
+  margin-top: 17px; padding: 13px 15px; border: 1px solid #f4cccc;
+  border-radius: 12px; background: #fff4f2; color: #9b3430;
+  font-size: 13px; line-height: 1.55; overflow-wrap: anywhere;
+}
+.footer { margin: 20px 0 0; text-align: center; color: #8a867d; font-size: 12px; line-height: 1.8; }
+.footer a { color: #9a641f; font-weight: 700; text-decoration: none; }
+.footer a:hover { text-decoration: underline; }
+@media (max-width: 420px) {
+  body { padding: 20px 13px; }
+  .card { border-radius: 20px; }
+  .brand-name { font-size: 19px; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <a class="brand" href="https://truelearners.org" aria-label="TrueLearners home">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="25" height="25" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <path d="M3.5 5.5C6.7 4.4 9.5 5 12 7v13c-2.5-2-5.3-2.6-8.5-1.5v-13Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+          <path d="M20.5 5.5C17.3 4.4 14.5 5 12 7v13c2.5-2 5.3-2.6 8.5-1.5v-13Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+          <path d="M7 9.5c1.2-.1 2.2.2 3.1.8M7 13c1.2-.1 2.2.2 3.1.8m6.9-4.3c-1.2-.1-2.2.2-3.1.8m3.1 2.7c-1.2-.1-2.2.2-3.1.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+        </svg>
+      </span>
+      <span class="brand-name">true<span>learners</span></span>
+    </a>
+  </header>
+  <main class="card">
+    <div class="eyebrow"><span aria-hidden="true">✦</span> TrueLearners Community</div>
+    <h1>Let's get you connected.</h1>
+    <p class="message">{{ message }}</p>
+    {% if show_buttons %}
+    <div class="actions">
+      <a class="btn primary" href="{{ url_for('start_verification') }}">
+        <span aria-hidden="true">✓</span> Verify with Microsoft
+      </a>
+      <a class="btn secondary" href="{{ url_for('start_interest') }}">
+        <span aria-hidden="true">＋</span> I'm Interested
+      </a>
+    </div>
+    <div class="note">
+      <span aria-hidden="true">🔒</span>
+      <span><strong>Your account, your access.</strong><br>Choose Microsoft verification if you have a @truelearners.org account, or register your interest to access the community's introductory channels.</span>
+    </div>
+    {% endif %}
+    {% if error %}<div class="error" role="alert">{{ error }}</div>{% endif %}
+  </main>
+  <footer class="footer">
+    A community built around learning and growing together.<br>
+    <a href="https://truelearners.org">Visit truelearners.org</a>
+    <span aria-hidden="true"> · </span> Official verification portal
+  </footer>
+</div>
+</body>
+</html>
 """
 
 
