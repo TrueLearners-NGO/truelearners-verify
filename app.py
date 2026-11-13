@@ -330,7 +330,7 @@ def discord_callback():
 
     session["microsoft_state"] = secrets.token_urlsafe(32)
     auth_url = microsoft_client().get_authorization_request_url(
-        scopes=["openid", "profile", "email"],
+        scopes=["email"],
         state=session["microsoft_state"],
         redirect_uri=MICROSOFT_REDIRECT_URI,
         prompt="select_account",
@@ -361,7 +361,7 @@ def microsoft_callback():
 
     result = microsoft_client().acquire_token_by_authorization_code(
         request.args.get("code", ""),
-        scopes=["openid", "profile", "email"],
+        scopes=["email"],
         redirect_uri=MICROSOFT_REDIRECT_URI,
     )
     if "id_token_claims" not in result:
