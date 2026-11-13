@@ -1,0 +1,48 @@
+# TrueLearners Verify
+
+A small Flask + discord.py service that links a Discord user to a single-tenant Microsoft Entra sign-in, then assigns Discord roles.
+
+## Important behavior
+
+- New server members receive `Unverified` and a DM with the portal URL.
+- **Verify with Microsoft** first identifies the Discord user, then signs in through the configured Microsoft tenant. The ID token is validated by MSAL; the `tid` claim must match `MICROSOFT_TENANT_ID`, and the sign-in username must end in `@truelearners.org`.
+- Successful verification adds `Verified Member`, removes `Unverified`, and removes `Interested` if present.
+- **I'm Interested** identifies the Discord user and adds `Interested`, removing `Unverified`.
+- The OAuth flow does not ask for Microsoft mailbox access. It requests only OpenID Connect identity scopes.
+
+## Before deployment
+
+1. Create a Discord application and bot in the Discord Developer Portal.
+2. Enable the **Server Members Intent** for the bot.
+3. Invite it to the TL server with `Manage Roles`, `View Channels`, and `Send Messages`. Put the bot's highest role above `Unverified`, `Interested`, and `Verified Member`.
+4. Create these roles and copy their IDs: `Unverified`, `Interested`, `Verified Member`.
+5. Create a Microsoft Entra app registration. Select **Accounts in this organizational directory only** (single tenant). Add a Web redirect URI matching `MICROSOFT_REDIRECT_URI`. Create a client secret and record the tenant ID, client ID, and secret value.
+6. In the Discord application's OAuth2 settings, add the exact `DISCORD_REDIRECT_URI`.
+7. Deploy this folder to Render as a Web Service. Set every variable in `.env.example` in Render's environment settings. Use the same exact Render hostname in `PUBLIC_BASE_URL`, `DISCORD_REDIRECT_URI`, and `MICROSOFT_REDIRECT_URI`.
+8. In Discord, set the server's default permissions so `@everyone` and `Unverified` can only see the verification/welcome channel. Give `Interested` access only to the limited community channels. Give `Verified Member` the normal member permissions. Keep staff/board channels restricted to their separate roles.
+
+## Local development
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+# Fill .env, then:
+python app.py
+```
+
+The service listens on `http://localhost:10000` by default. For local OAuth testing, register matching localhost callback URLs with both providers and set `COOKIE_SECURE=false` locally.
+
+## Render deployment notes
+
+The included `render.yaml` describes a free web service. Free instances may sleep when idle, so the first request can take a little longer. The Discord bot shares the web process; if the service is stopped, the bot is offline too. For a production nonprofit server where reliable join events matter, use an always-on instance or a separate always-on bot worker. Do not run multiple web instances with this starter because each instance would start another Discord bot.
+
+## Security notes
+
+- Never commit `.env`, bot tokens, client secrets, or Flask secret keys.
+- Do not post credentials in Discord or ChatGPT. Use Render's environment settings.
+- The app checks the Microsoft tenant ID as well as the email domain. This is stronger than checking the email suffix alone.
+- Keep the Discord bot's permissions limited to what it needs and keep its role below staff/admin roles.
+- This starter does not store Microsoft tokens or passwords. It does not request access to email, files, or other Microsoft data.
+- Consider adding persistent audit logging and rate limiting before broad production use.
