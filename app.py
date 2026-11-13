@@ -676,7 +676,7 @@ class VerifyBot(discord.Client):
             )
             description = clean_course_description(course.get("summary", ""))
             value = description or "Open the course page to see its details."
-            value += f"\n[Open course](https://truelearners.org/course/view.php?id={int(course['id'])})"
+            value += f"\n[Open course]({MOODLE_URL}/course/view.php?id={int(course['id'])})"
             embed.add_field(name=name[:256], value=value[:1024], inline=False)
         if len(courses) > 10:
             embed.set_footer(text=f"Showing 10 of {len(courses)} visible courses.")
