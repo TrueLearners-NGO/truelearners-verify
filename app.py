@@ -1,7 +1,10 @@
 import os
 import secrets
 import threading
+import asyncio
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
+from discord.ext import tasks
 
 import discord
 import msal
@@ -32,6 +35,14 @@ MEMBER_ROLE_ID = os.environ["MEMBER_ROLE_ID"]
 INTERESTED_ROLE_ID = os.environ["INTERESTED_ROLE_ID"]
 UNVERIFIED_ROLE_ID = os.environ["UNVERIFIED_ROLE_ID"]
 PUBLIC_BASE_URL = os.environ["PUBLIC_BASE_URL"].rstrip("/")
+GENERAL_CHANNEL_ID = os.getenv("GENERAL_CHANNEL_ID", "").strip()
+VERIFY_CHANNEL_ID = os.getenv("VERIFY_CHANNEL_ID", "").strip()
+ZOOM_ACCOUNT_ID = os.getenv("ZOOM_ACCOUNT_ID", "").strip()
+ZOOM_CLIENT_ID = os.getenv("ZOOM_CLIENT_ID", "").strip()
+ZOOM_CLIENT_SECRET = os.getenv("ZOOM_CLIENT_SECRET", "").strip()
+ZOOM_USER_ID = os.getenv("ZOOM_USER_ID", "me").strip()
+ZOOM_REMINDER_MINUTES = int(os.getenv("ZOOM_REMINDER_MINUTES", "15"))
+ZOOM_ENABLED = all((ZOOM_ACCOUNT_ID, ZOOM_CLIENT_ID, ZOOM_CLIENT_SECRET))
 
 DISCORD_API = "https://discord.com/api/v10"
 MICROSOFT_AUTHORITY = f"https://login.microsoftonline.com/{MICROSOFT_TENANT_ID}"
@@ -411,14 +422,133 @@ def health():
     return {"status": "ok", "service": "TrueLearners Verify"}
 
 
+def zoom_access_token():
+    response = requests.post(
+        "https://zoom.us/oauth/token",
+        params={"grant_type": "account_credentials", "account_id": ZOOM_ACCOUNT_ID},
+        auth=(ZOOM_CLIENT_ID, ZOOM_CLIENT_SECRET),
+        timeout=20,
+    )
+    response.raise_for_status()
+    return response.json()["access_token"]
+
+
+def get_zoom_meetings():
+    token = zoom_access_token()
+    response = requests.get(
+        f"https://api.zoom.us/v2/users/{ZOOM_USER_ID}/meetings",
+        headers={"Authorization": f"Bearer {token}"},
+        params={"type": "scheduled", "page_size": 100},
+        timeout=20,
+    )
+    response.raise_for_status()
+    return response.json().get("meetings", [])
+
+
 class VerifyBot(discord.Client):
     def __init__(self):
         intents = discord.Intents.default()
         intents.members = True
         super().__init__(intents=intents)
+        self.zoom_reminder_task = None
 
     async def on_ready(self):
         print(f"Discord bot logged in as {self.user}")
+        await self.ensure_verify_channel()
+        if ZOOM_ENABLED and self.zoom_reminder_task is None:
+            self.zoom_reminder_task = asyncio.create_task(self.zoom_reminder_loop())
+        elif not ZOOM_ENABLED:
+            print("Zoom reminders disabled: configure ZOOM_ACCOUNT_ID, ZOOM_CLIENT_ID, and ZOOM_CLIENT_SECRET.")
+
+    async def ensure_verify_channel(self):
+        guild = self.get_guild(int(DISCORD_GUILD_ID))
+        if guild is None:
+            print("Configured Discord server not found; check DISCORD_GUILD_ID and bot membership.")
+            return
+        channel = guild.get_channel(int(VERIFY_CHANNEL_ID)) if VERIFY_CHANNEL_ID else discord.utils.get(guild.text_channels, name="verify")
+        if channel is None:
+            try:
+                channel = await guild.create_text_channel("verify", reason="TrueLearners verification channel setup")
+                print("Created #verify channel.")
+            except discord.Forbidden:
+                print("Cannot create #verify. Grant Manage Channels or create it manually.")
+                return
+        if not isinstance(channel, discord.TextChannel):
+            print("VERIFY_CHANNEL_ID does not point to a text channel.")
+            return
+        try:
+            async for message in channel.history(limit=30):
+                if message.author == self.user and "TrueLearners verification portal" in message.content:
+                    return
+            view = discord.ui.View(timeout=None)
+            view.add_item(discord.ui.Button(
+                label="Open verification portal",
+                style=discord.ButtonStyle.link,
+                url=PUBLIC_BASE_URL,
+            ))
+            await channel.send(
+                "**Welcome to the TrueLearners Discord Server!**\n"
+                "To access the community, verify with your @truelearners.org account "
+                "or register your interest using the portal below.\n\n"
+                "TrueLearners verification portal",
+                view=view,
+            )
+        except discord.Forbidden:
+            print("Cannot post in #verify. Grant View Channel, Send Messages, and Read Message History.")
+
+    async def zoom_reminder_loop(self):
+        await self.wait_until_ready()
+        while not self.is_closed():
+            try:
+                await self.send_zoom_reminders()
+            except Exception as exc:
+                print(f"Zoom reminder check failed: {type(exc).__name__}: {exc}")
+            await asyncio.sleep(60)
+
+    async def send_zoom_reminders(self):
+        guild = self.get_guild(int(DISCORD_GUILD_ID))
+        if guild is None:
+            return
+        channel = guild.get_channel(int(GENERAL_CHANNEL_ID)) if GENERAL_CHANNEL_ID else discord.utils.get(guild.text_channels, name="general")
+        if channel is None:
+            print("Zoom reminders: #general not found; set GENERAL_CHANNEL_ID or create #general.")
+            return
+        meetings = await asyncio.to_thread(get_zoom_meetings)
+        now = datetime.now(timezone.utc)
+        window_start = now + timedelta(minutes=ZOOM_REMINDER_MINUTES)
+        window_end = window_start + timedelta(minutes=1, seconds=10)
+        for meeting in meetings:
+            raw_start = meeting.get("start_time")
+            if not raw_start:
+                continue
+            try:
+                start = datetime.fromisoformat(raw_start.replace("Z", "+00:00"))
+                if start.tzinfo is None:
+                    start = start.replace(tzinfo=timezone.utc)
+            except ValueError:
+                continue
+            if not (window_start <= start <= window_end):
+                continue
+            meeting_id = str(meeting.get("id", ""))
+            marker = f"TL-ZOOM-MEETING:{meeting_id}:{raw_start}"
+            already_sent = False
+            async for msg in channel.history(limit=100):
+                if msg.author == self.user and marker in msg.content:
+                    already_sent = True
+                    break
+            if already_sent:
+                continue
+            unix_time = int(start.timestamp())
+            topic = discord.utils.escape_markdown(meeting.get("topic") or "TrueLearners Zoom Meeting")
+            join_url = meeting.get("join_url")
+            text = (
+                f"**\U0001f4c5 TrueLearners meeting starts in {ZOOM_REMINDER_MINUTES} minutes!**\n"
+                f"**{topic}**\n"
+                f"When: <t:{unix_time}:F> (<t:{unix_time}:R>)\n"
+                + (f"Join Zoom: {join_url}\n" if join_url else "")
+                + f"\n||{marker}||"
+            )
+            await channel.send(text)
 
     async def on_member_join(self, member: discord.Member):
         if str(member.guild.id) != str(DISCORD_GUILD_ID):
@@ -426,9 +556,7 @@ class VerifyBot(discord.Client):
         role = member.guild.get_role(int(UNVERIFIED_ROLE_ID))
         if role:
             try:
-                await member.add_roles(
-                    role, reason="New member awaiting TrueLearners verification"
-                )
+                await member.add_roles(role, reason="New member awaiting TrueLearners verification")
             except discord.Forbidden:
                 print("Missing permission to assign Unverified role; check role hierarchy.")
         try:
