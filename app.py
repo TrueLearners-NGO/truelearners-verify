@@ -49,6 +49,11 @@ ZOOM_ENABLED = all((ZOOM_ACCOUNT_ID, ZOOM_CLIENT_ID, ZOOM_CLIENT_SECRET))
 MOODLE_URL = os.getenv("MOODLE_URL", "").strip().rstrip("/")
 MOODLE_TOKEN = os.getenv("MOODLE_TOKEN", "").strip()
 MOODLE_ENABLED = bool(MOODLE_URL and MOODLE_TOKEN)
+HCB_ORGANIZATION_ID = os.getenv("HCB_ORGANIZATION_ID", "").strip()
+HCB_FINANCE_CHANNEL_ID = os.getenv("HCB_FINANCE_CHANNEL_ID", "").strip()
+ANNOUNCEMENTS_CHANNEL_ID = os.getenv("ANNOUNCEMENTS_CHANNEL_ID", "").strip()
+HCB_POLL_SECONDS = max(60, int(os.getenv("HCB_POLL_SECONDS", "180")))
+HCB_FEED_URL = "https://hcb.hackclub.com/truelearners/feed.atom"
 
 DISCORD_API = "https://discord.com/api/v10"
 MICROSOFT_AUTHORITY = f"https://login.microsoftonline.com/{MICROSOFT_TENANT_ID}"
@@ -453,6 +458,50 @@ def get_zoom_meetings():
     return response.json().get("meetings", [])
 
 
+def get_hcb_transactions():
+    url = "https://hcb.hackclub.com/api/v3/organizations/" + HCB_ORGANIZATION_ID + "/transactions.json"
+    response = requests.get(url, headers={"Accept": "application/json"}, timeout=20)
+    response.raise_for_status()
+    payload = response.json()
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict):
+        for key in ("transactions", "results", "data"):
+            if isinstance(payload.get(key), list):
+                return payload[key]
+    raise RuntimeError("Unexpected HCB transactions response.")
+
+
+def get_hcb_feed_entries():
+    import xml.etree.ElementTree as ET
+    response = requests.get(HCB_FEED_URL, timeout=20)
+    response.raise_for_status()
+    root = ET.fromstring(response.content)
+    ns = {"a": "http://www.w3.org/2005/Atom"}
+    entries = []
+    for entry in root.findall("a:entry", ns):
+        link = entry.find("a:link", ns)
+        summary = entry.find("a:summary", ns)
+        content = entry.find("a:content", ns)
+        entries.append({
+            "id": (entry.findtext("a:id", default="", namespaces=ns)).strip(),
+            "title": (entry.findtext("a:title", default="New announcement", namespaces=ns)).strip(),
+            "url": link.get("href", "") if link is not None else "",
+            "summary": (summary.text if summary is not None else content.text if content is not None else "") or "",
+        })
+    return entries
+
+
+def format_hcb_transaction(item):
+    kind = str(item.get("type") or "transaction").replace("_", " ").title()
+    cents = item.get("amount_cents")
+    amount = (chr(36) + format(int(cents) / 100, ",.2f")) if cents is not None else "Not provided"
+    memo = discord.utils.escape_markdown(str(item.get("memo") or kind))[:300]
+    date = str(item.get("date") or item.get("created_at") or "Not provided")
+    status = "Pending" if item.get("pending") else "Posted"
+    return "@everyone\n**New TrueLearners HCB " + kind + "**\n**Amount:** " + amount + "\n**Details:** " + memo + "\n**Date:** " + date + "\n**Status:** " + status
+
+
 def get_moodle_courses():
     """Fetch courses visible to the configured Moodle web-service account."""
     response = requests.get(
@@ -540,6 +589,12 @@ class VerifyBot(discord.Client):
             callback=self.show_courses,
         ))
         self.zoom_reminder_task = None
+        self.hcb_activity_task = None
+        self.announcement_feed_task = None
+        self.seen_hcb_transaction_ids = set()
+        self.seen_announcement_ids = set()
+        self.hcb_initialized = False
+        self.feed_initialized = False
         self.commands_synced = False
 
     async def on_ready(self):
@@ -554,6 +609,14 @@ class VerifyBot(discord.Client):
             except Exception as exc:
                 print(f"Could not sync /z command: {type(exc).__name__}: {exc}")
         await self.ensure_verify_channel()
+        if HCB_ORGANIZATION_ID and HCB_FINANCE_CHANNEL_ID and self.hcb_activity_task is None:
+            self.hcb_activity_task = asyncio.create_task(self.hcb_activity_loop())
+        elif not (HCB_ORGANIZATION_ID and HCB_FINANCE_CHANNEL_ID):
+            print("HCB transaction alerts disabled: configure HCB_ORGANIZATION_ID and HCB_FINANCE_CHANNEL_ID.")
+        if ANNOUNCEMENTS_CHANNEL_ID and self.announcement_feed_task is None:
+            self.announcement_feed_task = asyncio.create_task(self.announcement_feed_loop())
+        elif not ANNOUNCEMENTS_CHANNEL_ID:
+            print("HCB announcement alerts disabled: configure ANNOUNCEMENTS_CHANNEL_ID.")
         if ZOOM_ENABLED and self.zoom_reminder_task is None:
             self.zoom_reminder_task = asyncio.create_task(self.zoom_reminder_loop())
         elif not ZOOM_ENABLED:
@@ -794,6 +857,54 @@ class VerifyBot(discord.Client):
             )
         except discord.Forbidden:
             print("Cannot post in #verify. Grant View Channel, Send Messages, and Read Message History.")
+
+    async def hcb_activity_loop(self):
+        await self.wait_until_ready()
+        while not self.is_closed():
+            try:
+                items = await asyncio.to_thread(get_hcb_transactions)
+                ids = {str(x.get("id")) for x in items if x.get("id")}
+                if not self.hcb_initialized:
+                    self.seen_hcb_transaction_ids.update(ids)
+                    self.hcb_initialized = True
+                    print("HCB transaction monitor initialized.")
+                else:
+                    fresh = [x for x in items if x.get("id") and str(x["id"]) not in self.seen_hcb_transaction_ids]
+                    channel = self.get_channel(int(HCB_FINANCE_CHANNEL_ID)) or await self.fetch_channel(int(HCB_FINANCE_CHANNEL_ID))
+                    for item in reversed(fresh):
+                        await channel.send(format_hcb_transaction(item), allowed_mentions=discord.AllowedMentions(everyone=True))
+                    self.seen_hcb_transaction_ids.update(ids)
+            except Exception as exc:
+                print("HCB transaction monitor error: " + type(exc).__name__ + ": " + str(exc))
+            await asyncio.sleep(HCB_POLL_SECONDS)
+
+    async def announcement_feed_loop(self):
+        await self.wait_until_ready()
+        while not self.is_closed():
+            try:
+                entries = await asyncio.to_thread(get_hcb_feed_entries)
+                ids = {e["id"] or e["url"] or e["title"] for e in entries}
+                if not self.feed_initialized:
+                    self.seen_announcement_ids.update(ids)
+                    self.feed_initialized = True
+                    print("HCB announcement feed monitor initialized.")
+                else:
+                    fresh = [e for e in entries if (e["id"] or e["url"] or e["title"]) not in self.seen_announcement_ids]
+                    channel = self.get_channel(int(ANNOUNCEMENTS_CHANNEL_ID)) or await self.fetch_channel(int(ANNOUNCEMENTS_CHANNEL_ID))
+                    for entry in reversed(fresh):
+                        title = discord.utils.escape_markdown(entry["title"])[:250]
+                        message = "**📣 NEW ANNOUNCEMENT: " + title + "**"
+                        summary = re.sub(r"<[^>]+>", " ", unescape(entry["summary"]))
+                        summary = re.sub(r"\s+", " ", summary).strip()
+                        if summary:
+                            message += "\n" + summary[:700]
+                        if entry["url"]:
+                            message += "\n[Read announcement](" + entry["url"] + ")"
+                        await channel.send(message)
+                    self.seen_announcement_ids.update(ids)
+            except Exception as exc:
+                print("HCB announcement feed error: " + type(exc).__name__ + ": " + str(exc))
+            await asyncio.sleep(HCB_POLL_SECONDS)
 
     async def zoom_reminder_loop(self):
         await self.wait_until_ready()
