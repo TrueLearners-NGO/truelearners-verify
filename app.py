@@ -530,6 +530,11 @@ class VerifyBot(discord.Client):
             callback=self.show_schedule,
         ))
         self.tree.add_command(app_commands.Command(
+            name="ping",
+            description="Check whether the TrueLearners bot is responding",
+            callback=self.ping,
+        ))
+        self.tree.add_command(app_commands.Command(
             name="courses",
             description="Browse courses offered by TrueLearners",
             callback=self.show_courses,
@@ -553,6 +558,13 @@ class VerifyBot(discord.Client):
             self.zoom_reminder_task = asyncio.create_task(self.zoom_reminder_loop())
         elif not ZOOM_ENABLED:
             print("Zoom reminders disabled: configure ZOOM_ACCOUNT_ID, ZOOM_CLIENT_ID, and ZOOM_CLIENT_SECRET.")
+
+    async def ping(self, interaction: discord.Interaction):
+        """Quick interaction health check; does not call Zoom or Moodle."""
+        await interaction.response.send_message(
+            "Pong! TrueLearners bot is responding.",
+            ephemeral=True,
+        )
 
     async def show_schedule(self, interaction: discord.Interaction):
         if interaction.guild_id != int(DISCORD_GUILD_ID):
