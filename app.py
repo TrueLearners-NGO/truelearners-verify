@@ -436,7 +436,9 @@ def zoom_access_token():
         timeout=20,
     )
     response.raise_for_status()
-    return response.json()["access_token"]
+    token_data = response.json()
+    print(f"Zoom token granted scopes: {token_data.get('scope', '(not returned)')}")
+    return token_data["access_token"]
 
 
 def get_zoom_meetings():
@@ -571,7 +573,8 @@ class VerifyBot(discord.Client):
             meetings = await asyncio.to_thread(get_zoom_meetings)
         except requests.HTTPError as exc:
             status = exc.response.status_code if exc.response is not None else "unknown"
-            print(f"Zoom schedule lookup failed with HTTP {status}: {exc}")
+            body = exc.response.text[:1500] if exc.response is not None else str(exc)
+            print(f"Zoom schedule lookup failed with HTTP {status}; response: {body}")
             await interaction.followup.send(
                 "I couldn't retrieve the Zoom schedule. Please check the Zoom meeting-read permission.",
                 ephemeral=True,
