@@ -874,12 +874,29 @@ def run_bot():
     bot.run(DISCORD_BOT_TOKEN)
 
 
-# The bot runs in the same Render web process in this starter.
-# Keep one web instance and one Gunicorn worker to avoid duplicate bot connections.
-if os.getenv("DISABLE_DISCORD_BOT", "false").lower() != "true":
-    threading.Thread(target=run_bot, daemon=True, name="discord-bot").start()
+# Gunicorn starts the Discord bot from its post_worker_init hook, after
+# the Flask worker has finished loading. This keeps non-web startup work
+# out of the web worker's import/startup path.
+_bot_thread = None
+_bot_thread_lock = threading.Lock()
+
+
+def start_discord_bot():
+    global _bot_thread
+    if os.getenv("DISABLE_DISCORD_BOT", "false").lower() == "true":
+        print("Discord bot disabled by DISABLE_DISCORD_BOT.")
+        return
+    with _bot_thread_lock:
+        if _bot_thread is not None and _bot_thread.is_alive():
+            return
+        _bot_thread = threading.Thread(
+            target=run_bot, daemon=True, name="discord-bot"
+        )
+        _bot_thread.start()
+        print("Discord bot background thread started.")
 
 
 if __name__ == "__main__":
+    start_discord_bot()
     port = int(os.getenv("PORT", "10000"))
     app.run(host="0.0.0.0", port=port)
