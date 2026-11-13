@@ -7,6 +7,7 @@ from urllib.parse import urlencode
 from discord.ext import tasks
 
 import discord
+from discord import app_commands
 import msal
 import requests
 from dotenv import load_dotenv
@@ -445,20 +446,128 @@ def get_zoom_meetings():
     return response.json().get("meetings", [])
 
 
+def create_zoom_meeting(topic: str, duration: int):
+    """Create an instant Zoom meeting and return its attendee and host links."""
+    token = zoom_access_token()
+    response = requests.post(
+        f"https://api.zoom.us/v2/users/{ZOOM_USER_ID}/meetings",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "topic": topic,
+            "type": 1,
+            "duration": duration,
+            "settings": {
+                "join_before_host": False,
+                "waiting_room": True,
+                "host_video": False,
+                "participant_video": False,
+                "mute_upon_entry": True,
+            },
+        },
+        timeout=25,
+    )
+    response.raise_for_status()
+    meeting = response.json()
+    if not meeting.get("join_url") or not meeting.get("start_url"):
+        raise RuntimeError("Zoom did not return both attendee and host links.")
+    return meeting
+
+
 class VerifyBot(discord.Client):
     def __init__(self):
         intents = discord.Intents.default()
         intents.members = True
         super().__init__(intents=intents)
+        self.tree = app_commands.CommandTree(self)
+        self.tree.add_command(app_commands.Command(
+            name="z",
+            description="Start an instant TrueLearners Zoom meeting",
+            callback=self.start_zoom_meeting,
+        ))
         self.zoom_reminder_task = None
+        self.commands_synced = False
 
     async def on_ready(self):
         print(f"Discord bot logged in as {self.user}")
+        if not self.commands_synced:
+            try:
+                guild_object = discord.Object(id=int(DISCORD_GUILD_ID))
+                self.tree.copy_global_to(guild=guild_object)
+                await self.tree.sync(guild=guild_object)
+                self.commands_synced = True
+                print("Synced /z command to the TrueLearners server.")
+            except Exception as exc:
+                print(f"Could not sync /z command: {type(exc).__name__}: {exc}")
         await self.ensure_verify_channel()
         if ZOOM_ENABLED and self.zoom_reminder_task is None:
             self.zoom_reminder_task = asyncio.create_task(self.zoom_reminder_loop())
         elif not ZOOM_ENABLED:
             print("Zoom reminders disabled: configure ZOOM_ACCOUNT_ID, ZOOM_CLIENT_ID, and ZOOM_CLIENT_SECRET.")
+
+    async def start_zoom_meeting(
+        self,
+        interaction: discord.Interaction,
+        topic: app_commands.Range[str, 1, 100] = "TrueLearners Meeting",
+        duration: app_commands.Range[int, 15, 240] = 60,
+    ):
+        if interaction.guild_id != int(DISCORD_GUILD_ID):
+            await interaction.response.send_message(
+                "This command is only available in the TrueLearners server.",
+                ephemeral=True,
+            )
+            return
+        if not ZOOM_ENABLED:
+            await interaction.response.send_message(
+                "Zoom is not connected yet. The admins need to add the Zoom credentials in Render.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(thinking=True)
+        try:
+            meeting = await asyncio.to_thread(create_zoom_meeting, topic, duration)
+        except requests.HTTPError as exc:
+            status = exc.response.status_code if exc.response is not None else "unknown"
+            print(f"Zoom meeting creation failed with HTTP {status}: {exc}")
+            await interaction.followup.send(
+                "I couldn't create the Zoom meeting. Please check the Zoom app's meeting-write permission and account setup.",
+                ephemeral=True,
+            )
+            return
+        except Exception as exc:
+            print(f"Zoom meeting creation failed: {type(exc).__name__}: {exc}")
+            await interaction.followup.send(
+                "I couldn't create the Zoom meeting right now. Please try again in a moment.",
+                ephemeral=True,
+            )
+            return
+
+        join_url = meeting["join_url"]
+        host_url = meeting["start_url"]
+        meeting_id = meeting.get("id", "N/A")
+        public_message = (
+            f"**Zoom meeting created: {discord.utils.escape_markdown(topic)}**\n"
+            f"Meeting ID: {meeting_id}\n"
+            f"Duration: {duration} minutes\n"
+            f"**Join here:** {join_url}\n"
+            f"The host link has been sent privately to {interaction.user.mention}."
+        )
+        await interaction.followup.send(public_message)
+        try:
+            await interaction.user.send(
+                f"Your TrueLearners Zoom meeting is ready: **{topic}**\n\n"
+                f"**Host/start link (private):** {host_url}\n\n"
+                "Keep this link private. Anyone with it may be able to start the meeting as host. "
+                "Share the regular attendee link in the server instead."
+            )
+        except discord.Forbidden:
+            await interaction.followup.send(
+                f"I couldn't DM you because your server DMs are closed. Here is your private host link instead (only visible to you):\n{host_url}",
+                ephemeral=True,
+            )
 
     async def ensure_verify_channel(self):
         guild = self.get_guild(int(DISCORD_GUILD_ID))
