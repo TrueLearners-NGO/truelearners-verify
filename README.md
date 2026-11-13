@@ -31,6 +31,19 @@ A small Flask + discord.py service that links a Discord user to a single-tenant 
 
 Set up a Zoom **Server-to-Server OAuth** app for the shared TrueLearners Zoom account. Grant both `meeting:read:meeting:admin` (to list scheduled meetings) and `meeting:write:meeting:admin` (to create meetings), activate the app, then add its Account ID, Client ID, and Client Secret to Render as `ZOOM_ACCOUNT_ID`, `ZOOM_CLIENT_ID`, and `ZOOM_CLIENT_SECRET`. Set `ZOOM_USER_ID=me` if the shared Zoom account itself owns the meetings, or set it to the account's Zoom user ID. The bot checks scheduled meetings every minute and posts in `#general` 15 minutes before start. Change `ZOOM_REMINDER_MINUTES` to adjust the lead time. Members can also use `/z` in the TrueLearners server to create an instant Zoom meeting. The attendee link appears in the channel, while the host/start link is sent by DM to the person who ran the command. `/z` accepts an optional topic and duration (15–240 minutes; default 60). Keep the host link private. Reminders are deduplicated by checking recent bot messages in the channel. If the Zoom credentials are blank, Zoom features remain disabled and the Discord bot still runs.
 
+## HCB transaction and announcement notifications
+
+Set these Render environment variables:
+
+- `HCB_ORGANIZATION_ID`: the TrueLearners HCB organization ID (the `org_...` value).
+- `HCB_FINANCE_CHANNEL_ID`: Discord channel ID for `#finance-hcb`.
+- `ANNOUNCEMENTS_CHANNEL_ID`: Discord channel ID for `#announcements`.
+- `HCB_POLL_SECONDS` (optional): polling interval in seconds; defaults to 180 (minimum 60).
+
+The HCB v3 transparency API is public and read-only, so the organization must have Transparency Mode enabled. No HCB API key is needed. The bot checks for new transactions and posts a summary in `#finance-hcb` with an `@everyone` mention. It intentionally does not include donor names or email addresses. The HCB Atom feed is checked separately; new entries are posted to `#announcements` with their title, summary, and link.
+
+On the first successful check after a deployment/restart, the bot records existing transactions and feed entries as the baseline instead of reposting old activity. New entries are announced on later checks. The bot needs View Channel, Send Messages, and Read Message History is not required for these feed posts; Discord's mention permissions must also allow the bot to mention `@everyone` in `#finance-hcb`.
+
 ## Local development
 
 ```bash
