@@ -1,6 +1,8 @@
 import os
+import re
 import secrets
 import threading
+from html import unescape
 import asyncio
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
@@ -44,6 +46,9 @@ ZOOM_CLIENT_SECRET = os.getenv("ZOOM_CLIENT_SECRET", "").strip()
 ZOOM_USER_ID = os.getenv("ZOOM_USER_ID", "me").strip()
 ZOOM_REMINDER_MINUTES = int(os.getenv("ZOOM_REMINDER_MINUTES", "15"))
 ZOOM_ENABLED = all((ZOOM_ACCOUNT_ID, ZOOM_CLIENT_ID, ZOOM_CLIENT_SECRET))
+MOODLE_URL = os.getenv("MOODLE_URL", "").strip().rstrip("/")
+MOODLE_TOKEN = os.getenv("MOODLE_TOKEN", "").strip()
+MOODLE_ENABLED = bool(MOODLE_URL and MOODLE_TOKEN)
 
 DISCORD_API = "https://discord.com/api/v10"
 MICROSOFT_AUTHORITY = f"https://login.microsoftonline.com/{MICROSOFT_TENANT_ID}"
@@ -446,6 +451,36 @@ def get_zoom_meetings():
     return response.json().get("meetings", [])
 
 
+def get_moodle_courses():
+    """Fetch courses visible to the configured Moodle web-service account."""
+    response = requests.get(
+        f"{MOODLE_URL}/webservice/rest/server.php",
+        params={
+            "wstoken": MOODLE_TOKEN,
+            "wsfunction": "core_course_get_courses",
+            "moodlewsrestformat": "json",
+        },
+        timeout=25,
+    )
+    response.raise_for_status()
+    data = response.json()
+    if isinstance(data, dict) and data.get("exception"):
+        raise RuntimeError(data.get("message", "Moodle returned an API error."))
+    if not isinstance(data, list):
+        raise RuntimeError("Moodle returned an unexpected course list.")
+    return [
+        course for course in data
+        if int(course.get("id", 0) or 0) > 1 and course.get("visible", 1)
+    ]
+
+
+def clean_course_description(value: str, limit: int = 900):
+    """Convert Moodle's HTML course summary into short plain text."""
+    plain = unescape(re.sub(r"<[^>]*>", " ", value or ""))
+    plain = re.sub(r"\s+", " ", plain).strip()
+    return plain[:limit] + ("…" if len(plain) > limit else "")
+
+
 def create_zoom_meeting(topic: str, duration: int):
     """Create an instant Zoom meeting and return its attendee and host links."""
     token = zoom_access_token()
@@ -487,6 +522,16 @@ class VerifyBot(discord.Client):
             description="Start an instant TrueLearners Zoom meeting",
             callback=self.start_zoom_meeting,
         ))
+        self.tree.add_command(app_commands.Command(
+            name="schedule",
+            description="Show upcoming scheduled TrueLearners Zoom meetings",
+            callback=self.show_schedule,
+        ))
+        self.tree.add_command(app_commands.Command(
+            name="courses",
+            description="Browse courses offered by TrueLearners",
+            callback=self.show_courses,
+        ))
         self.zoom_reminder_task = None
         self.commands_synced = False
 
@@ -498,7 +543,7 @@ class VerifyBot(discord.Client):
                 self.tree.copy_global_to(guild=guild_object)
                 await self.tree.sync(guild=guild_object)
                 self.commands_synced = True
-                print("Synced /z command to the TrueLearners server.")
+                print("Synced /z, /schedule, and /courses commands to the TrueLearners server.")
             except Exception as exc:
                 print(f"Could not sync /z command: {type(exc).__name__}: {exc}")
         await self.ensure_verify_channel()
@@ -506,6 +551,136 @@ class VerifyBot(discord.Client):
             self.zoom_reminder_task = asyncio.create_task(self.zoom_reminder_loop())
         elif not ZOOM_ENABLED:
             print("Zoom reminders disabled: configure ZOOM_ACCOUNT_ID, ZOOM_CLIENT_ID, and ZOOM_CLIENT_SECRET.")
+
+    async def show_schedule(self, interaction: discord.Interaction):
+        if interaction.guild_id != int(DISCORD_GUILD_ID):
+            await interaction.response.send_message(
+                "This command is only available in the TrueLearners server.",
+                ephemeral=True,
+            )
+            return
+        if not ZOOM_ENABLED:
+            await interaction.response.send_message(
+                "Zoom isn't connected yet. Please ask an admin to configure the Zoom credentials in Render.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(thinking=True)
+        try:
+            meetings = await asyncio.to_thread(get_zoom_meetings)
+        except requests.HTTPError as exc:
+            status = exc.response.status_code if exc.response is not None else "unknown"
+            print(f"Zoom schedule lookup failed with HTTP {status}: {exc}")
+            await interaction.followup.send(
+                "I couldn't retrieve the Zoom schedule. Please check the Zoom meeting-read permission.",
+                ephemeral=True,
+            )
+            return
+        except Exception as exc:
+            print(f"Zoom schedule lookup failed: {type(exc).__name__}: {exc}")
+            await interaction.followup.send(
+                "I couldn't retrieve the schedule right now. Please try again later.",
+                ephemeral=True,
+            )
+            return
+
+        now = datetime.now(timezone.utc)
+        upcoming = []
+        for meeting in meetings:
+            raw_start = meeting.get("start_time")
+            if not raw_start:
+                continue
+            try:
+                start = datetime.fromisoformat(raw_start.replace("Z", "+00:00"))
+                if start.tzinfo is None:
+                    start = start.replace(tzinfo=timezone.utc)
+            except ValueError:
+                continue
+            if start >= now:
+                upcoming.append((start, meeting))
+        upcoming.sort(key=lambda item: item[0])
+
+        if not upcoming:
+            await interaction.followup.send("There are no upcoming scheduled Zoom meetings.")
+            return
+
+        embed = discord.Embed(
+            title="Upcoming TrueLearners Meetings",
+            description="Scheduled Zoom meetings, sorted by start time.",
+            color=discord.Color.orange(),
+        )
+        for start, meeting in upcoming[:10]:
+            topic = discord.utils.escape_markdown(
+                meeting.get("topic") or "TrueLearners Zoom Meeting"
+            )
+            unix_time = int(start.timestamp())
+            duration = meeting.get("duration", "N/A")
+            join_url = meeting.get("join_url")
+            value = (
+                f"When: <t:{unix_time}:F> (<t:{unix_time}:R>)\n"
+                f"Duration: {duration} minutes"
+            )
+            if join_url:
+                value += f"\n[Join meeting]({join_url})"
+            embed.add_field(name=topic[:256], value=value[:1024], inline=False)
+        if len(upcoming) > 10:
+            embed.set_footer(text=f"Showing the next 10 of {len(upcoming)} upcoming meetings.")
+        await interaction.followup.send(embed=embed)
+
+    async def show_courses(self, interaction: discord.Interaction):
+        if interaction.guild_id != int(DISCORD_GUILD_ID):
+            await interaction.response.send_message(
+                "This command is only available in the TrueLearners server.",
+                ephemeral=True,
+            )
+            return
+        if not MOODLE_ENABLED:
+            await interaction.response.send_message(
+                "Moodle isn't connected yet. An admin needs to set MOODLE_URL and MOODLE_TOKEN in Render.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(thinking=True)
+        try:
+            courses = await asyncio.to_thread(get_moodle_courses)
+        except requests.HTTPError as exc:
+            status = exc.response.status_code if exc.response is not None else "unknown"
+            print(f"Moodle course lookup failed with HTTP {status}: {exc}")
+            await interaction.followup.send(
+                "I couldn't retrieve the Moodle courses. Please check the web-service token and course permissions.",
+                ephemeral=True,
+            )
+            return
+        except Exception as exc:
+            print(f"Moodle course lookup failed: {type(exc).__name__}: {exc}")
+            await interaction.followup.send(
+                "I couldn't retrieve the courses right now. Please try again later.",
+                ephemeral=True,
+            )
+            return
+
+        if not courses:
+            await interaction.followup.send("There are no visible courses available in Moodle right now.")
+            return
+
+        embed = discord.Embed(
+            title="TrueLearners Courses",
+            description="Courses currently visible in the TrueLearners Moodle catalog.",
+            color=discord.Color.orange(),
+        )
+        for course in courses[:10]:
+            name = discord.utils.escape_markdown(
+                course.get("fullname") or course.get("shortname") or "Untitled course"
+            )
+            description = clean_course_description(course.get("summary", ""))
+            value = description or "Open the course page to see its details."
+            value += f"\n[Open course](https://truelearners.org/course/view.php?id={int(course['id'])})"
+            embed.add_field(name=name[:256], value=value[:1024], inline=False)
+        if len(courses) > 10:
+            embed.set_footer(text=f"Showing 10 of {len(courses)} visible courses.")
+        await interaction.followup.send(embed=embed)
 
     async def start_zoom_meeting(
         self,
