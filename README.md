@@ -27,6 +27,16 @@ A small Flask + discord.py service that links a Discord user to a single-tenant 
 - The bot looks for `#general` for Zoom reminders. You can set `GENERAL_CHANNEL_ID` and `VERIFY_CHANNEL_ID` in Render to target exact channels.
 - The bot needs `Manage Channels` only if you want it to create `#verify`. It also needs `View Channel`, `Send Messages`, and `Read Message History` in both channels.
 
+
+## Discord bot commands and access
+
+The bot syncs these commands to the TrueLearners server:
+
+- `/verify`, `/help`, and `/resources` are available to everyone, including Interested and Unverified members.
+- `/z`, `/schedule`, `/courses`, `/okta`, and `/ping` require the live `Verified Member` role. The bot checks this role when each command is run.
+
+`/okta` opens the TrueLearners Okta end-user app dashboard. Okta may reuse an existing sign-in session; otherwise, the member signs in through Okta and completes any required MFA. The bot never handles Okta passwords or MFA codes. The destination defaults to `https://truelearners.okta.com`; optionally set `OKTA_ORG_URL` if the organization URL changes.
+
 ## Zoom meeting reminders
 
 Set up a Zoom **Server-to-Server OAuth** app for the shared TrueLearners Zoom account. Grant both `meeting:read:meeting:admin` (to list scheduled meetings) and `meeting:write:meeting:admin` (to create meetings), activate the app, then add its Account ID, Client ID, and Client Secret to Render as `ZOOM_ACCOUNT_ID`, `ZOOM_CLIENT_ID`, and `ZOOM_CLIENT_SECRET`. Set `ZOOM_USER_ID=me` if the shared Zoom account itself owns the meetings, or set it to the account's Zoom user ID. The bot checks scheduled meetings every minute and posts in `#general` 15 minutes before start. Change `ZOOM_REMINDER_MINUTES` to adjust the lead time. Members can also use `/z` in the TrueLearners server to create an instant Zoom meeting. The attendee link appears in the channel, while the host/start link is sent by DM to the person who ran the command. `/z` accepts an optional topic and duration (15–240 minutes; default 60). Keep the host link private. Reminders are deduplicated by checking recent bot messages in the channel. If the Zoom credentials are blank, Zoom features remain disabled and the Discord bot still runs.
