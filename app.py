@@ -754,6 +754,21 @@ class VerifyBot(discord.Client):
             description="Open the TrueLearners Okta sign-in and app dashboard",
             callback=self.show_okta,
         ))
+        self.tree.add_command(app_commands.Command(
+            name="connectcalendar",
+            description="Connect your own Outlook calendar",
+            callback=self.connect_calendar,
+        ))
+        self.tree.add_command(app_commands.Command(
+            name="disconnectcalendar",
+            description="Disconnect your Outlook calendar",
+            callback=self.disconnect_calendar,
+        ))
+        self.tree.add_command(app_commands.Command(
+            name="connections",
+            description="Check your personal account connections",
+            callback=self.show_connections,
+        ))
         self.zoom_reminder_task = None
         self.hcb_activity_task = None
         self.announcement_feed_task = None
@@ -771,7 +786,7 @@ class VerifyBot(discord.Client):
                 self.tree.copy_global_to(guild=guild_object)
                 await self.tree.sync(guild=guild_object)
                 self.commands_synced = True
-                print("Synced TrueLearners commands: /z, /schedule, /courses, /verify, /help, /resources, and /okta.")
+                print("Synced TrueLearners commands: /z, /schedule, /courses, /verify, /help, /resources, /okta, /connectcalendar, /disconnectcalendar, and /connections.")
             except Exception as exc:
                 print(f"Could not sync /z command: {type(exc).__name__}: {exc}")
         await self.ensure_verify_channel()
@@ -843,6 +858,68 @@ class VerifyBot(discord.Client):
             "Otherwise, sign in through Okta and complete any required MFA.",
             ephemeral=True,
         )
+
+
+    async def connect_calendar(self, interaction: discord.Interaction):
+        if not await self.require_verified(interaction):
+            return
+        if not OUTLOOK_ENABLED:
+            await interaction.response.send_message("Personal Outlook calendar connections aren't configured yet. Please ask a TrueLearners administrator to finish setup.", ephemeral=True)
+            return
+        try:
+            state = secrets.token_urlsafe(32)
+            storage_request("state_put", str(interaction.user.id), state=state, expires_at=int(datetime.now(timezone.utc).timestamp()) + 600)
+            auth_url = outlook_client().get_authorization_request_url(
+                scopes=OUTLOOK_SCOPES, state=state, redirect_uri=OUTLOOK_REDIRECT_URI, prompt="select_account"
+            )
+        except Exception as exc:
+            print("Outlook connect link failed: " + type(exc).__name__)
+            await interaction.response.send_message("I couldn't create your Outlook connection link right now. Please try again later.", ephemeral=True)
+            return
+        view = discord.ui.View()
+        view.add_item(discord.ui.Button(label="Connect my Outlook calendar", style=discord.ButtonStyle.link, url=auth_url))
+        await interaction.response.send_message(
+            "Connect the Microsoft account whose **own calendar** should receive events. "
+            "TrueLearners requests permission to create calendar events, not read your email. "
+            "You can disconnect it any time with /disconnectcalendar.",
+            view=view, ephemeral=True,
+        )
+
+    async def disconnect_calendar(self, interaction: discord.Interaction):
+        if not await self.require_verified(interaction):
+            return
+        if not OUTLOOK_ENABLED:
+            await interaction.response.send_message("Outlook connections aren't configured.", ephemeral=True)
+            return
+        try:
+            storage_request("connection_delete", str(interaction.user.id))
+        except Exception as exc:
+            print("Outlook disconnect failed: " + type(exc).__name__)
+            await interaction.response.send_message("I couldn't disconnect your calendar right now. Please try again later.", ephemeral=True)
+            return
+        await interaction.response.send_message("Your Outlook connection and saved meeting links have been removed from TrueLearners storage.", ephemeral=True)
+
+    async def show_connections(self, interaction: discord.Interaction):
+        if not await self.require_verified(interaction):
+            return
+        if not OUTLOOK_ENABLED:
+            await interaction.response.send_message("Outlook connections aren't configured yet.", ephemeral=True)
+            return
+        try:
+            connection = storage_request("connection_get", str(interaction.user.id)).get("connection")
+        except Exception as exc:
+            print("Outlook connection status failed: " + type(exc).__name__)
+            await interaction.response.send_message("I couldn't check your connections right now.", ephemeral=True)
+            return
+        if connection:
+            await interaction.response.send_message(
+                "**Outlook calendar:** Connected (" + connection.get("account_email", "Microsoft account") + ")\\n"
+                "Use /disconnectcalendar to remove the connection.", ephemeral=True,
+            )
+        else:
+            await interaction.response.send_message(
+                "**Outlook calendar:** Not connected\\nUse /connectcalendar when you want /z to add meetings to your calendar.", ephemeral=True,
+            )
 
     async def ping(self, interaction: discord.Interaction):
         """Quick interaction health check; does not call Zoom or Moodle."""
