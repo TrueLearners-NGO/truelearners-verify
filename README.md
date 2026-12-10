@@ -33,7 +33,7 @@ A small Flask + discord.py service that links a Discord user to a single-tenant 
 The bot syncs these commands to the TrueLearners server:
 
 - `/verify`, `/help`, and `/resources` are available to everyone, including Interested and Unverified members.
-- `/z`, `/schedule`, `/courses`, `/okta`, and `/ping` require the live `Verified Member` role. The bot checks this role when each command is run.
+- `/z`, `/schedule`, `/courses`, `/okta`, `/ping`, `/connectcalendar`, `/disconnectcalendar`, and `/connections` require the live `Verified Member` role. The bot checks this role when each command is run.
 
 `/okta` opens the TrueLearners Okta end-user app dashboard. Okta may reuse an existing sign-in session; otherwise, the member signs in through Okta and completes any required MFA. The bot never handles Okta passwords or MFA codes. The destination defaults to `https://truelearners.okta.com`; optionally set `OKTA_ORG_URL` if the organization URL changes.
 
@@ -53,6 +53,20 @@ Set these Render environment variables:
 The HCB v3 transparency API is public and read-only, so the organization must have Transparency Mode enabled. No HCB API key is needed. The bot checks for new transactions and posts a summary in `#finance-hcb` with an `@everyone` mention. It intentionally does not include donor names or email addresses. The HCB Atom feed is checked separately; new entries are posted to `#announcements` with their title, summary, and link.
 
 On the first successful check after a deployment/restart, the bot records existing transactions and feed entries as the baseline instead of reposting old activity. New entries are announced on later checks. The bot needs View Channel, Send Messages, and Read Message History is not required for these feed posts; Discord's mention permissions must also allow the bot to mention `@everyone` in `#finance-hcb`.
+
+
+## Personal Outlook calendar integration
+
+The bot can add a Zoom meeting created with `/z` to the **calendar of the member who ran the command**. Each member connects their own Microsoft account with `/connectcalendar`; `/connections` checks the link and `/disconnectcalendar` removes it. Calendar access is optional. If no calendar is connected, Zoom still creates the meeting and the bot reports that no calendar event was added.
+
+The service uses Microsoft Graph delegated `User.Read` and `Calendars.ReadWrite` permissions. It does not use application-wide calendar access or read mailbox messages. OAuth state and encrypted MSAL token caches are stored in a private Cloudflare D1 database behind an authenticated Worker API. Token caches are encrypted with AES-GCM before they are stored in D1. The bot's host/start link remains private; the calendar event contains the attendee join link.
+
+### Setup
+
+1. In the existing Microsoft Entra app registration, add the **delegated** Microsoft Graph permissions `User.Read` and `Calendars.ReadWrite`. Grant admin consent if your tenant requires it.
+2. Add the exact redirect URI `https://truelearners-verify.onrender.com/outlook/callback` as a **Web** redirect URI.
+3. In Render, add `STORAGE_API_URL`, `STORAGE_API_KEY`, `TOKEN_ENCRYPTION_KEY`, and `OUTLOOK_REDIRECT_URI`. Use the private values provided by the administrator setup; never commit them to Git.
+4. The Worker URL is `https://truelearners-discord-storage.polished-bar-73c4.workers.dev`. The D1 database is named `truelearners-discord-data`.
 
 ## Local development
 
