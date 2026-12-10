@@ -834,7 +834,7 @@ class VerifyBot(discord.Client):
         await interaction.response.send_message(
             "**TrueLearners bot commands**\n"
             "**Everyone:** /verify, /help, /resources\n"
-            "**Verified Members:** /z, /schedule, /courses, /okta, /ping\n"
+            "**Verified Members:** /z, /schedule, /courses, /okta, /ping, /connectcalendar, /disconnectcalendar, /connections\n"
             "Use /verify if you still need access. Okta sign-in and MFA are handled by Okta.",
             ephemeral=True,
         )
