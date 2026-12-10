@@ -1108,12 +1108,32 @@ class VerifyBot(discord.Client):
         join_url = meeting["join_url"]
         host_url = meeting["start_url"]
         meeting_id = meeting.get("id", "N/A")
+        calendar_status = ""
+        if OUTLOOK_ENABLED:
+            try:
+                calendar_result = await asyncio.to_thread(
+                    create_outlook_calendar_event, str(interaction.user.id), meeting, topic, duration
+                )
+                calendar_status = "\n**Outlook calendar:** Added to " + calendar_result[1] + "."
+            except RuntimeError as exc:
+                calendar_status = "\n**Outlook calendar:** " + str(exc)
+            except requests.HTTPError as exc:
+                status = exc.response.status_code if exc.response is not None else "unknown"
+                print("Outlook event creation failed with HTTP " + str(status))
+                calendar_status = "\n**Outlook calendar:** Zoom worked, but the calendar event could not be added. Reconnect with /connectcalendar."
+            except Exception as exc:
+                print("Outlook event creation failed: " + type(exc).__name__)
+                calendar_status = "\n**Outlook calendar:** Zoom worked, but the calendar event could not be added. Try /connections."
+        else:
+            calendar_status = "\n**Outlook calendar:** Not configured yet."
+
         public_message = (
             f"**Zoom meeting created: {discord.utils.escape_markdown(topic)}**\n"
             f"Meeting ID: {meeting_id}\n"
             f"Duration: {duration} minutes\n"
             f"**Join here:** {join_url}\n"
             f"The host link has been sent privately to {interaction.user.mention}."
+            + calendar_status
         )
         await interaction.followup.send(public_message)
         try:
