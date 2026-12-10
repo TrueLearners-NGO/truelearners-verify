@@ -38,6 +38,7 @@ MEMBER_ROLE_ID = os.environ["MEMBER_ROLE_ID"]
 INTERESTED_ROLE_ID = os.environ["INTERESTED_ROLE_ID"]
 UNVERIFIED_ROLE_ID = os.environ["UNVERIFIED_ROLE_ID"]
 PUBLIC_BASE_URL = os.environ["PUBLIC_BASE_URL"].rstrip("/")
+OKTA_ORG_URL = os.getenv("OKTA_ORG_URL", "https://truelearners.okta.com").strip().rstrip("/")
 GENERAL_CHANNEL_ID = os.getenv("GENERAL_CHANNEL_ID", "").strip()
 VERIFY_CHANNEL_ID = os.getenv("VERIFY_CHANNEL_ID", "").strip()
 ZOOM_ACCOUNT_ID = os.getenv("ZOOM_ACCOUNT_ID", "").strip()
@@ -588,6 +589,26 @@ class VerifyBot(discord.Client):
             description="Browse courses offered by TrueLearners",
             callback=self.show_courses,
         ))
+        self.tree.add_command(app_commands.Command(
+            name="verify",
+            description="Open the TrueLearners Discord verification page",
+            callback=self.show_verify,
+        ))
+        self.tree.add_command(app_commands.Command(
+            name="help",
+            description="Show TrueLearners bot commands and access information",
+            callback=self.show_help,
+        ))
+        self.tree.add_command(app_commands.Command(
+            name="resources",
+            description="Open TrueLearners learning resources",
+            callback=self.show_resources,
+        ))
+        self.tree.add_command(app_commands.Command(
+            name="okta",
+            description="Open the TrueLearners Okta sign-in and app dashboard",
+            callback=self.show_okta,
+        ))
         self.zoom_reminder_task = None
         self.hcb_activity_task = None
         self.announcement_feed_task = None
@@ -605,7 +626,7 @@ class VerifyBot(discord.Client):
                 self.tree.copy_global_to(guild=guild_object)
                 await self.tree.sync(guild=guild_object)
                 self.commands_synced = True
-                print("Synced /z, /schedule, and /courses commands to the TrueLearners server.")
+                print("Synced TrueLearners commands: /z, /schedule, /courses, /verify, /help, /resources, and /okta.")
             except Exception as exc:
                 print(f"Could not sync /z command: {type(exc).__name__}: {exc}")
         await self.ensure_verify_channel()
@@ -622,7 +643,65 @@ class VerifyBot(discord.Client):
         elif not ZOOM_ENABLED:
             print("Zoom reminders disabled: configure ZOOM_ACCOUNT_ID, ZOOM_CLIENT_ID, and ZOOM_CLIENT_SECRET.")
 
+    def is_verified(self, interaction: discord.Interaction) -> bool:
+        """Check the live Discord role on every protected command invocation."""
+        if interaction.guild_id != int(DISCORD_GUILD_ID):
+            return False
+        roles = getattr(interaction.user, "roles", ())
+        return any(getattr(role, "id", None) == int(MEMBER_ROLE_ID) for role in roles)
+
+    async def require_verified(self, interaction: discord.Interaction) -> bool:
+        if self.is_verified(interaction):
+            return True
+        message = (
+            "This command is for Verified Members. Use /verify to complete "
+            "TrueLearners verification first. Interested and Unverified members "
+            "can use /verify, /help, and /resources."
+        )
+        if interaction.response.is_done():
+            await interaction.followup.send(message, ephemeral=True)
+        else:
+            await interaction.response.send_message(message, ephemeral=True)
+        return False
+
+    async def show_verify(self, interaction: discord.Interaction):
+        await interaction.response.send_message(
+            f"Start or finish TrueLearners Discord verification here: {PUBLIC_BASE_URL}",
+            ephemeral=True,
+        )
+
+    async def show_help(self, interaction: discord.Interaction):
+        await interaction.response.send_message(
+            "**TrueLearners bot commands**\\n"
+            "**Everyone:** /verify, /help, /resources\\n"
+            "**Verified Members:** /z, /schedule, /courses, /okta, /ping\\n"
+            "Use /verify if you still need access. Okta sign-in and MFA are handled by Okta.",
+            ephemeral=True,
+        )
+
+    async def show_resources(self, interaction: discord.Interaction):
+        await interaction.response.send_message(
+            "**TrueLearners resources**\\n"
+            "Website and learning platform: https://truelearners.org\\n"
+            "Use /courses to browse the current Moodle course catalog (Verified Members).",
+            ephemeral=True,
+        )
+
+    async def show_okta(self, interaction: discord.Interaction):
+        if not await self.require_verified(interaction):
+            return
+        dashboard_url = f"{OKTA_ORG_URL}/app/UserHome"
+        await interaction.response.send_message(
+            "**TrueLearners Okta**\\n"
+            f"[Open your Okta app dashboard]({dashboard_url})\\n"
+            "If you already have an active Okta session, Okta may sign you in automatically. "
+            "Otherwise, sign in through Okta and complete any required MFA.",
+            ephemeral=True,
+        )
+
     async def ping(self, interaction: discord.Interaction):
+        if not await self.require_verified(interaction):
+            return
         """Quick interaction health check; does not call Zoom or Moodle."""
         await interaction.response.send_message(
             "Pong! TrueLearners bot is responding.",
@@ -630,6 +709,8 @@ class VerifyBot(discord.Client):
         )
 
     async def show_schedule(self, interaction: discord.Interaction):
+        if not await self.require_verified(interaction):
+            return
         if interaction.guild_id != int(DISCORD_GUILD_ID):
             await interaction.response.send_message(
                 "This command is only available in the TrueLearners server.",
@@ -707,6 +788,8 @@ class VerifyBot(discord.Client):
         await interaction.followup.send(embed=embed)
 
     async def show_courses(self, interaction: discord.Interaction):
+        if not await self.require_verified(interaction):
+            return
         if interaction.guild_id != int(DISCORD_GUILD_ID):
             await interaction.response.send_message(
                 "This command is only available in the TrueLearners server.",
@@ -766,6 +849,8 @@ class VerifyBot(discord.Client):
         topic: app_commands.Range[str, 1, 100] = "TrueLearners Meeting",
         duration: app_commands.Range[int, 15, 240] = 60,
     ):
+        if not await self.require_verified(interaction):
+            return
         if interaction.guild_id != int(DISCORD_GUILD_ID):
             await interaction.response.send_message(
                 "This command is only available in the TrueLearners server.",
