@@ -672,17 +672,17 @@ class VerifyBot(discord.Client):
 
     async def show_help(self, interaction: discord.Interaction):
         await interaction.response.send_message(
-            "**TrueLearners bot commands**\\n"
-            "**Everyone:** /verify, /help, /resources\\n"
-            "**Verified Members:** /z, /schedule, /courses, /okta, /ping\\n"
+            "**TrueLearners bot commands**\n"
+            "**Everyone:** /verify, /help, /resources\n"
+            "**Verified Members:** /z, /schedule, /courses, /okta, /ping\n"
             "Use /verify if you still need access. Okta sign-in and MFA are handled by Okta.",
             ephemeral=True,
         )
 
     async def show_resources(self, interaction: discord.Interaction):
         await interaction.response.send_message(
-            "**TrueLearners resources**\\n"
-            "Website and learning platform: https://truelearners.org\\n"
+            "**TrueLearners resources**\n"
+            "Website and learning platform: https://truelearners.org\n"
             "Use /courses to browse the current Moodle course catalog (Verified Members).",
             ephemeral=True,
         )
@@ -692,17 +692,17 @@ class VerifyBot(discord.Client):
             return
         dashboard_url = f"{OKTA_ORG_URL}/app/UserHome"
         await interaction.response.send_message(
-            "**TrueLearners Okta**\\n"
-            f"[Open your Okta app dashboard]({dashboard_url})\\n"
+            "**TrueLearners Okta**\n"
+            f"[Open your Okta app dashboard]({dashboard_url})\n"
             "If you already have an active Okta session, Okta may sign you in automatically. "
             "Otherwise, sign in through Okta and complete any required MFA.",
             ephemeral=True,
         )
 
     async def ping(self, interaction: discord.Interaction):
+        """Quick interaction health check; does not call Zoom or Moodle."""
         if not await self.require_verified(interaction):
             return
-        """Quick interaction health check; does not call Zoom or Moodle."""
         await interaction.response.send_message(
             "Pong! TrueLearners bot is responding.",
             ephemeral=True,
