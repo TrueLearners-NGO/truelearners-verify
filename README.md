@@ -91,5 +91,5 @@ The included `render.yaml` describes a free web service. Free instances may slee
 - Do not post credentials in Discord or ChatGPT. Use Render's environment settings.
 - The app checks the Microsoft tenant ID as well as the email domain. This is stronger than checking the email suffix alone.
 - Keep the Discord bot's permissions limited to what it needs and keep its role below staff/admin roles.
-- This starter does not store Microsoft tokens or passwords. It does not request access to email, files, or other Microsoft data.
-- Consider adding persistent audit logging and rate limiting before broad production use.
+- Discord verification does not store Microsoft passwords. Optional Outlook calendar connections store an encrypted MSAL token cache in Cloudflare D1 so the bot can refresh delegated calendar access. The bot does not request mailbox message, file, or password access.
+- OAuth state tokens expire after 10 minutes and are single-use. Outlook token caches are encrypted with AES-GCM before being written to D1. Keep the Worker API key and token-encryption key private and rotate both if they are exposed.
