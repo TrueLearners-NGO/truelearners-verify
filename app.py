@@ -536,6 +536,44 @@ def microsoft_callback():
     )
 
 
+
+@app.get("/outlook/callback")
+def outlook_callback():
+    if not OUTLOOK_ENABLED:
+        return page("Outlook calendar connections are not configured yet.", error="Please contact a TrueLearners administrator.", status=503)
+    if request.args.get("error"):
+        return page("Outlook connection was cancelled or could not be completed.", error=request.args.get("error_description", request.args.get("error")), status=400)
+    try:
+        state_result = storage_request("state_take", "0", state=request.args.get("state", ""))
+    except Exception as exc:
+        print("Outlook OAuth state lookup failed: " + type(exc).__name__)
+        return page("We couldn't verify this Outlook connection. Please start again with /connectcalendar.", error="Security check failed.", status=503)
+    if not state_result.get("found"):
+        return page("This Outlook connection link expired or was already used. Please start again with /connectcalendar.", error="Security check failed.", status=400)
+    discord_user_id = state_result["discord_user_id"]
+    cache = msal.SerializableTokenCache()
+    result = outlook_client(cache).acquire_token_by_authorization_code(
+        request.args.get("code", ""),
+        scopes=OUTLOOK_SCOPES,
+        redirect_uri=OUTLOOK_REDIRECT_URI,
+    )
+    if "access_token" not in result:
+        print("Outlook authorization failed: " + str(result.get("error")) + " " + str(result.get("error_description", ""))[:500])
+        return page("Microsoft couldn't connect your Outlook calendar. Please try /connectcalendar again.", error="Microsoft sign-in or permission was not completed.", status=401)
+    claims = result.get("id_token_claims", {})
+    account_email = (claims.get("preferred_username") or claims.get("email") or "").strip().lower() or "Microsoft account"
+    try:
+        storage_request(
+            "connection_put", discord_user_id,
+            encrypted_cache=encrypt_token_cache(cache.serialize()),
+            account_email=account_email,
+        )
+    except Exception as exc:
+        print("Outlook token storage failed: " + type(exc).__name__)
+        return page("We couldn't safely save your Outlook connection. Please try again later.", error="Secure storage is unavailable.", status=503)
+    return page("Your Outlook calendar is now connected to your Discord account. You can close this page and return to Discord.")
+
+
 @app.get("/health")
 def health():
     return {"status": "ok", "service": "TrueLearners Verify"}
