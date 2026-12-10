@@ -4,3 +4,4 @@ discord.py==2.5.2
 msal==1.32.3
 requests==2.32.4
 python-dotenv==1.1.0
+cryptography==46.0.3
