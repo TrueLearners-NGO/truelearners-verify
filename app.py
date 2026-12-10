@@ -1,6 +1,7 @@
 import os
 import re
 import secrets
+import base64
 import threading
 from html import unescape
 import asyncio
@@ -12,6 +13,7 @@ import discord
 from discord import app_commands
 import msal
 import requests
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from dotenv import load_dotenv
 from flask import Flask, redirect, render_template_string, request, session
 
@@ -58,6 +60,111 @@ HCB_FEED_URL = "https://hcb.hackclub.com/truelearners/feed.atom"
 
 DISCORD_API = "https://discord.com/api/v10"
 MICROSOFT_AUTHORITY = f"https://login.microsoftonline.com/{MICROSOFT_TENANT_ID}"
+OUTLOOK_REDIRECT_URI = os.getenv("OUTLOOK_REDIRECT_URI", PUBLIC_BASE_URL + "/outlook/callback").strip()
+STORAGE_API_URL = os.getenv("STORAGE_API_URL", "").strip().rstrip("/")
+STORAGE_API_KEY = os.getenv("STORAGE_API_KEY", "").strip()
+TOKEN_ENCRYPTION_KEY = os.getenv("TOKEN_ENCRYPTION_KEY", "").strip()
+OUTLOOK_SCOPES = ["User.Read", "Calendars.ReadWrite"]
+OUTLOOK_ENABLED = bool(STORAGE_API_URL and STORAGE_API_KEY and TOKEN_ENCRYPTION_KEY)
+
+
+def storage_request(action, discord_user_id, **payload):
+    if not OUTLOOK_ENABLED:
+        raise RuntimeError("Outlook storage is not configured.")
+    response = requests.post(
+        STORAGE_API_URL + "/v1/storage",
+        headers={"Authorization": "Bearer " + STORAGE_API_KEY, "Content-Type": "application/json"},
+        json={"action": action, "discord_user_id": str(discord_user_id), **payload},
+        timeout=15,
+    )
+    response.raise_for_status()
+    data = response.json()
+    if data.get("error"):
+        raise RuntimeError(data["error"])
+    return data
+
+
+def encrypt_token_cache(serialized_cache):
+    key = base64.b64decode(TOKEN_ENCRYPTION_KEY, validate=True)
+    if len(key) != 32:
+        raise RuntimeError("TOKEN_ENCRYPTION_KEY must decode to 32 bytes.")
+    nonce = secrets.token_bytes(12)
+    encrypted = AESGCM(key).encrypt(nonce, serialized_cache.encode("utf-8"), None)
+    return base64.b64encode(nonce + encrypted).decode("ascii")
+
+
+def decrypt_token_cache(encrypted_cache):
+    key = base64.b64decode(TOKEN_ENCRYPTION_KEY, validate=True)
+    raw = base64.b64decode(encrypted_cache, validate=True)
+    if len(key) != 32 or len(raw) < 29:
+        raise RuntimeError("Stored Outlook token data is invalid.")
+    return AESGCM(key).decrypt(raw[:12], raw[12:], None).decode("utf-8")
+
+
+def outlook_client(cache=None):
+    return msal.ConfidentialClientApplication(
+        MICROSOFT_CLIENT_ID,
+        authority=MICROSOFT_AUTHORITY,
+        client_credential=MICROSOFT_CLIENT_SECRET,
+        token_cache=cache,
+    )
+
+
+def get_outlook_access_token(discord_user_id):
+    connection = storage_request("connection_get", discord_user_id).get("connection")
+    if not connection:
+        return None, None
+    cache = msal.SerializableTokenCache()
+    cache.deserialize(decrypt_token_cache(connection["encrypted_cache"]))
+    client = outlook_client(cache)
+    accounts = client.get_accounts()
+    if not accounts:
+        return None, connection
+    token = client.acquire_token_silent(OUTLOOK_SCOPES, account=accounts[0])
+    if not token or "access_token" not in token:
+        return None, connection
+    if cache.has_state_changed:
+        storage_request(
+            "connection_put", discord_user_id,
+            encrypted_cache=encrypt_token_cache(cache.serialize()),
+            account_email=connection["account_email"],
+        )
+    return token["access_token"], connection
+
+
+def create_outlook_calendar_event(discord_user_id, meeting, topic, duration):
+    access_token, connection = get_outlook_access_token(discord_user_id)
+    if not access_token:
+        raise RuntimeError("Your Outlook connection needs to be set up again. Use /connectcalendar.")
+    start = datetime.now(timezone.utc)
+    raw_start = meeting.get("start_time")
+    if raw_start:
+        try:
+            start = datetime.fromisoformat(raw_start.replace("Z", "+00:00"))
+            if start.tzinfo is None:
+                start = start.replace(tzinfo=timezone.utc)
+        except ValueError:
+            pass
+    end = start + timedelta(minutes=duration)
+    meeting_id = str(meeting.get("id") or "")
+    payload = {
+        "subject": topic,
+        "body": {"contentType": "HTML", "content": '<p>TrueLearners Zoom meeting</p><p><a href="' + meeting["join_url"] + '">Join Zoom meeting</a></p>'},
+        "start": {"dateTime": start.astimezone(timezone.utc).isoformat(), "timeZone": "UTC"},
+        "end": {"dateTime": end.astimezone(timezone.utc).isoformat(), "timeZone": "UTC"},
+        "location": {"displayName": "Zoom"},
+        "transactionId": "truelearners-zoom-" + meeting_id + "-" + discord_user_id,
+    }
+    response = requests.post(
+        "https://graph.microsoft.com/v1.0/me/events",
+        headers={"Authorization": "Bearer " + access_token, "Content-Type": "application/json"},
+        json=payload, timeout=20,
+    )
+    response.raise_for_status()
+    event = response.json()
+    if meeting_id and event.get("id"):
+        storage_request("event_put", discord_user_id, zoom_meeting_id=meeting_id, outlook_event_id=event["id"])
+    return event, connection.get("account_email", "your Outlook account")
 
 
 def discord_headers():
