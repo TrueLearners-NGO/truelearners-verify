@@ -37,7 +37,19 @@ async function oauthDiscord(code,env){const r=await fetch(API+"/oauth2/token",{m
 async function setRole(uid,role,remove,env){const p=`/guilds/${env.DISCORD_GUILD_ID}/members/${uid}`;const check=await fetch(API+p,{headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN}});if(check.status===404)throw Error("Join the TrueLearners Discord server first, then try again.");if(!check.ok)throw Error("Could not check Discord membership");let r=await fetch(API+p+"/roles/"+role,{method:"PUT",headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN}});if(!r.ok)throw Error("Could not assign Discord role");if(remove&&remove!==role){r=await fetch(API+p+"/roles/"+remove,{method:"DELETE",headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN}});if(![204,404].includes(r.status)&&!r.ok)throw Error("Could not update Discord roles");}}
 async function microsoftToken(code,redirectUri,env){const tenant=env.MICROSOFT_TENANT_ID;const r=await fetch(`https://login.microsoftonline.com/${tenant}/oauth2/v2.0/token`,{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:env.MICROSOFT_CLIENT_ID,client_secret:env.MICROSOFT_CLIENT_SECRET,grant_type:"authorization_code",code,redirect_uri:redirectUri,scope:"openid profile email"})});const j=await r.json();if(!r.ok)throw Error(j.error_description||"Microsoft sign-in failed");return j;}
 function decodeJwt(t){const p=t.split(".")[1].replace(/-/g,"+").replace(/_/g,"/");return JSON.parse(decodeURIComponent(escape(atob(p))));}
-async function verifyMicrosoftIdToken(token,env){const c=decodeJwt(token);if(c.tid?.toLowerCase()!==env.MICROSOFT_TENANT_ID.toLowerCase()||c.aud!==env.MICROSOFT_CLIENT_ID||c.iss!==`https://login.microsoftonline.com/${env.MICROSOFT_TENANT_ID}/v2.0`||c.exp<Date.now()/1000||c.nonce!==env.__nonce)throw Error("Microsoft organization or sign-in check failed");const email=(c.preferred_username||c.email||"").toLowerCase();if(!email.endsWith("@truelearners.org"))throw Error("Please sign in with your @truelearners.org account.");return email;}
+async function verifyMicrosoftIdToken(token,env){
+ const parts=token.split(".");if(parts.length!==3)throw Error("Invalid Microsoft sign-in token");
+ const head=JSON.parse(atob(parts[0].replace(/-/g,"+").replace(/_/g,"/")));
+ if(head.alg!=="RS256"||!head.kid)throw Error("Unsupported Microsoft sign-in token");
+ const jwks=await fetch("https://login.microsoftonline.com/"+env.MICROSOFT_TENANT_ID+"/discovery/v2.0/keys").then(r=>r.json());
+ const jwk=jwks.keys?.find(k=>k.kid===head.kid);if(!jwk)throw Error("Microsoft signing key was not found");
+ const key=await crypto.subtle.importKey("jwk",jwk,{name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"},false,["verify"]);
+ const sig=Uint8Array.from(atob(parts[2].replace(/-/g,"+").replace(/_/g,"/")),x=>x.charCodeAt(0));
+ if(!await crypto.subtle.verify("RSASSA-PKCS1-v1_5",key,sig,new TextEncoder().encode(parts[0]+"."+parts[1])))throw Error("Microsoft token signature is invalid");
+ const c=decodeJwt(token),now=Date.now()/1000;
+ if(c.tid?.toLowerCase()!==env.MICROSOFT_TENANT_ID.toLowerCase()||c.aud!==env.MICROSOFT_CLIENT_ID||c.iss!==`https://login.microsoftonline.com/${env.MICROSOFT_TENANT_ID}/v2.0`||c.exp<now||c.nbf>now+60||c.nonce!==env.__nonce)throw Error("Microsoft organization or sign-in check failed");
+ const email=(c.preferred_username||c.email||"").toLowerCase();if(!email.endsWith("@truelearners.org"))throw Error("Please sign in with your @truelearners.org account.");return email;
+}
 async function storage(env,action,uid,payload={}){if(!env.STORAGE_API_URL||!env.STORAGE_API_KEY||!env.TOKEN_ENCRYPTION_KEY)throw Error("Outlook calendar storage is not configured yet.");const r=await fetch(env.STORAGE_API_URL.replace(/\/$/,"")+"/v1/storage",{method:"POST",headers:{Authorization:"Bearer "+env.STORAGE_API_KEY,"Content-Type":"application/json"},body:JSON.stringify({action,discord_user_id:String(uid),...payload})});const j=await r.json();if(!r.ok||j.error)throw Error(j.error||"Outlook storage unavailable");return j;}
 function b64bytes(s){return Uint8Array.from(atob(s),c=>c.charCodeAt(0));}
 function b64(s){return btoa(String.fromCharCode(...s));}
