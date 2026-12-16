@@ -1,0 +1,20 @@
+name = "truelearners-verify-portal"
+main = "cloudflare/worker.js"
+compatibility_date = "2026-12-15"
+
+[[durable_objects.bindings]]
+name = "DISCORD_GATEWAY"
+class_name = "DiscordGateway"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["DiscordGateway"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "truelearners-discord-data"
+database_id = "8dce4d65-259f-436f-9667-6b4d39cf73f3"
+
+[vars]
+CF_ACCESS_TEAM_DOMAIN = "late-wave-c2d9.cloudflareaccess.com"
+CF_ACCESS_AUD = "15053d1ecc10203d632af164c74ee43670e7bddb922a1330d0c537ff31b47c88"
