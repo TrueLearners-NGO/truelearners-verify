@@ -135,7 +135,7 @@ async function validateIdToken(token, env, expectedNonce) {
 async function beginDiscord(request, env, purpose) {
   required(env,["DB","DISCORD_CLIENT_ID","DISCORD_REDIRECT_URI"]);
   const state = randomToken();
-  await saveState(env.DB,state,purpose);
+  await saveState(env.DB,state,"discord","",purpose);
   const url = new URL("https://discord.com/oauth2/authorize");
   url.search = new URLSearchParams({client_id:env.DISCORD_CLIENT_ID,redirect_uri:env.DISCORD_REDIRECT_URI,response_type:"code",scope:"identify",state}).toString();
   return Response.redirect(url.toString(),302);
@@ -148,7 +148,7 @@ async function discordCallback(request, env) {
   if (!state) return html("The sign-in session expired. Please start again.","Security check failed.",true,400);
   const token = await discordToken(u.searchParams.get("code")||"",env);
   const user = await discordUser(token);
-  if (state.purpose === "interest") {
+  if (state.nonce === "interest") {
     await changeRole(user.id,env.INTERESTED_ROLE_ID,[env.UNVERIFIED_ROLE_ID],env);
     return html("You're registered as interested! You now have access to the introductory community channels.", "", false);
   }
