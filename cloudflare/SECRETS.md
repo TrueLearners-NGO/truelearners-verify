@@ -16,7 +16,8 @@ Add these under Workers & Pages → truelearners-verify-portal → Settings → 
 - MICROSOFT_CLIENT_ID
 - MICROSOFT_CLIENT_SECRET
 - MICROSOFT_TENANT_ID
-- MICROSOFT_REDIRECT_URI — https://verify.truelearners.org/microsoft/callback
+- CF_ACCESS_AUD — set in wrangler.toml; the Audience tag from the TrueLearners Verify Access application.
+- CF_ACCESS_TEAM_DOMAIN — set in wrangler.toml; late-wave-c2d9.cloudflareaccess.com.
 - PUBLIC_BASE_URL — https://verify.truelearners.org
 - ADMIN_SETUP_TOKEN — long random admin-only setup token.
 
@@ -55,4 +56,16 @@ The Worker keeps using the existing storage service and its existing D1 database
 
 ## OAuth redirect URIs
 Add the Discord callback URI above to the Discord application's OAuth2 redirect list.
-Add both Microsoft callback URIs above to the Microsoft Entra app's Web redirect URIs. The Outlook callback is separate from the verification callback.
+Add the Outlook callback URI above to the Microsoft Entra app's Web redirect URIs. Microsoft OAuth is only used for personal Outlook calendar connections; organization verification uses Cloudflare Access.
+
+## Cloudflare Access application path setup (required before cutover)
+The Access app must protect only https://verify.truelearners.org/access-check, not the whole portal hostname. Keep the existing Okta and Microsoft identity providers and the @truelearners.org email-domain Allow policy. On the existing self-hosted app, add public path overrides for these exact paths so Discord and OAuth callbacks can reach the Worker without being intercepted by Access:
+- /
+- /start
+- /interest
+- /discord/callback
+- /discord/interactions
+- /outlook/callback
+- /health
+
+Do not add a public override for /access-check. Do not add a public override for /admin/*; admin routes still require the ADMIN_SETUP_TOKEN. Verify in a private browser that /start opens Discord OAuth and /access-check prompts for Okta or Microsoft.
