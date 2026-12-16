@@ -1,141 +1,97 @@
 /**
- * TrueLearners Discord bot + verification portal on Cloudflare Workers.
- * Gateway lives in a Durable Object; HTTP interactions are handled here.
- * Required secrets are documented in cloudflare/SECRETS.md.
+ * TrueLearners Cloudflare Worker migration.
+ * Replaces the Render Flask + discord.py service. All user-facing routes,
+ * OAuth callbacks, Discord interactions and Gateway events run on Workers.
+ * Secrets are documented in cloudflare/SECRETS.md.
  */
-const API = "https://discord.com/api/v10";
-const commands = [
- {name:"z",description:"Start an instant TrueLearners Zoom meeting",type:1},
- {name:"schedule",description:"Show upcoming scheduled TrueLearners Zoom meetings",type:1},
- {name:"ping",description:"Check whether the TrueLearners bot is responding",type:1},
- {name:"courses",description:"Browse courses offered by TrueLearners",type:1},
- {name:"verify",description:"Open the TrueLearners Discord verification page",type:1},
- {name:"help",description:"Show TrueLearners bot commands and access information",type:1},
- {name:"resources",description:"Open TrueLearners learning resources",type:1},
- {name:"okta",description:"Open the TrueLearners Okta sign-in and app dashboard",type:1},
- {name:"connectcalendar",description:"Connect your own Outlook calendar",type:1},
- {name:"disconnectcalendar",description:"Disconnect your Outlook calendar",type:1},
- {name:"connections",description:"Check your personal account connections",type:1}
+const API="https://discord.com/api/v10", GRAPH="https://graph.microsoft.com/v1.0";
+const cmds=[
+{name:"z",description:"Start an instant TrueLearners Zoom meeting",options:[
+ {type:3,name:"topic",description:"Meeting topic",required:false,max_length:100},
+ {type:4,name:"duration",description:"Meeting length in minutes (15–240)",required:false,min_value:15,max_value:240}]},
+{name:"schedule",description:"Show upcoming scheduled TrueLearners Zoom meetings"},
+{name:"ping",description:"Check whether the TrueLearners bot is responding"},
+{name:"courses",description:"Browse courses offered by TrueLearners"},
+{name:"verify",description:"Open the TrueLearners Discord verification page"},
+{name:"help",description:"Show TrueLearners bot commands and access information"},
+{name:"resources",description:"Open TrueLearners learning resources"},
+{name:"okta",description:"Open the TrueLearners Okta sign-in and app dashboard"},
+{name:"connectcalendar",description:"Connect your own Outlook calendar"},
+{name:"disconnectcalendar",description:"Disconnect your Outlook calendar"},
+{name:"connections",description:"Check your personal account connections"}
 ];
-const json=(data,status=200,headers={})=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json",...headers}});
-const ephemeral=(content,components)=>({type:4,data:{content,flags:64,...(components?{components}:{})}});
-const row=(button)=>({type:1,components:[button]});
-const link=(label,url)=>({type:2,style:5,label,url});
-async function discord(env,path,init={}) {
- const r=await fetch(API+path,{...init,headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN,"Content-Type":"application/json",...(init.headers||{})}});
- const body=await r.text(); if(!r.ok) throw new Error("Discord API "+r.status+": "+body.slice(0,500));
- return body?JSON.parse(body):null;
+const html=(s,status=200)=>new Response(s,{status,headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-store"}});
+const json=(d,s=200)=>new Response(JSON.stringify(d),{status:s,headers:{"content-type":"application/json","cache-control":"no-store"}});
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const base=env=>(env.PUBLIC_BASE_URL||"https://verify.truelearners.org").replace(/\/$/,"");
+function page(message,buttons=false,error="",env={}){return html(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fff8e9"><title>Community Verification | TrueLearners</title><style>
+:root{color-scheme:light;--ink:#252b3a;--muted:#687080;--orange:#f39a32;--cream:#fff9ed}*{box-sizing:border-box}body{margin:0;min-height:100vh;padding:28px 18px;display:flex;align-items:center;justify-content:center;color:var(--ink);font-family:Inter,system-ui,sans-serif;background:radial-gradient(ellipse at 12% 12%,#ffe7ad88,transparent 32%),radial-gradient(ellipse at 88% 86%,#f39a322b,transparent 34%),var(--cream)}.shell{width:min(100%,510px)}.top{text-align:center;margin-bottom:22px;font-size:25px;font-weight:850;letter-spacing:-1px}.top span{color:#dc791d}.card{position:relative;overflow:hidden;padding:clamp(27px,6vw,42px);border:1px solid #e8d8be;border-radius:25px;background:#ffffffef;box-shadow:0 22px 65px #45341917;text-align:center}.card:before{content:"";position:absolute;inset:0 0 auto;height:6px;background:linear-gradient(90deg,#ffd76a,#f39a32,#ffcf65)}.eyebrow{display:inline-block;padding:7px 11px;margin:3px 0 18px;border-radius:999px;background:#fff5df;color:#96601e;font-size:11px;font-weight:800;letter-spacing:.09em;text-transform:uppercase}h1{margin:0;font-size:clamp(27px,6vw,34px);line-height:1.12;letter-spacing:-1.2px}.message{margin:14px auto 24px;color:var(--muted);font-size:15px;line-height:1.7}.actions{display:grid;gap:11px;margin-top:25px}.btn{min-height:53px;display:flex;align-items:center;justify-content:center;padding:14px 18px;border:1px solid #e8e3d9;border-radius:14px;font:inherit;font-size:14px;font-weight:800;text-decoration:none;color:#41495a;background:white}.primary{color:#38240d;background:linear-gradient(135deg,#ffdf7c,#ffbd58);border-color:transparent}.note{margin-top:22px;padding:13px 14px;border-radius:13px;background:#fffaf0;color:#777064;font-size:12px;line-height:1.55;text-align:left}.error{margin-top:17px;padding:13px 15px;border:1px solid #f4cccc;border-radius:12px;background:#fff4f2;color:#9b3430;font-size:13px}.footer{margin-top:20px;text-align:center;color:#8a867d;font-size:12px}.footer a{color:#9a641f;font-weight:700;text-decoration:none}</style></head><body><div class="shell"><div class="top">True<span>Learners</span></div><main class="card"><div class="eyebrow">✦ TrueLearners Discord Server</div><h1>Let's get you connected.</h1><p class="message">${esc(message)}</p>${buttons?`<div class="actions"><a class="btn primary" href="/start">✓ Verify with Microsoft</a><a class="btn" href="/interest">＋ I'm Interested</a></div><div class="note"><b>Your account, your access.</b><br>Use your @truelearners.org account for member verification, or register interest to access the introductory channels.</div>`:""}${error?`<div class="error" role="alert">${esc(error)}</div>`:""}</main><footer class="footer">A community built around learning and growing together.<br><a href="https://truelearners.org">Visit truelearners.org</a> · TrueLearners Discord Server</footer></div></body></html>`);}
+function cookieGet(req){return Object.fromEntries((req.headers.get("Cookie")||"").split(";").map(x=>x.trim().split("=")).filter(x=>x.length===2).map(([k,v])=>[k,decodeURIComponent(v)]));}
+async function sign(value,env){const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(env.FLASK_SECRET_KEY),{name:"HMAC",hash:"SHA-256"},false,["sign"]);const sig=new Uint8Array(await crypto.subtle.sign("HMAC",key,new TextEncoder().encode(value)));return btoa(String.fromCharCode(...sig)).replace(/=/g,"").replace(/\+/g,"-").replace(/\//g,"_");}
+async function setSession(response,data,env){const payload=btoa(unescape(encodeURIComponent(JSON.stringify(data)))).replace(/=/g,"").replace(/\+/g,"-").replace(/\//g,"_");const sig=await sign(payload,env);const h=new Headers(response.headers);h.append("Set-Cookie",`tl_session=${payload}.${sig}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=1800`);return new Response(response.body,{status:response.status,headers:h});}
+async function getSession(req,env){const raw=cookieGet(req).tl_session||"",[p,s]=raw.split(".");if(!p||!s||await sign(p,env)!==s)return {};try{return JSON.parse(decodeURIComponent(escape(atob(p.replace(/-/g,"+").replace(/_/g,"/")))))}catch{return {};}}
+async function clearSession(response){const h=new Headers(response.headers);h.append("Set-Cookie","tl_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0");return new Response(response.body,{status:response.status,headers:h});}
+function redirect(url){return new Response(null,{status:302,headers:{Location:url,"Cache-Control":"no-store"}});}
+async function api(env,path,init={}){const r=await fetch(API+path,{...init,headers:{...(env.DISCORD_BOT_TOKEN?{Authorization:"Bot "+env.DISCORD_BOT_TOKEN}:{}),"Content-Type":"application/json",...(init.headers||{})}});const t=await r.text();if(!r.ok)throw Error("Discord "+r.status+" "+t.slice(0,400));return t?JSON.parse(t):null;}
+async function oauthDiscord(code,env){const r=await fetch(API+"/oauth2/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:env.DISCORD_CLIENT_ID,client_secret:env.DISCORD_CLIENT_SECRET,grant_type:"authorization_code",code,redirect_uri:env.DISCORD_REDIRECT_URI})});const j=await r.json();if(!r.ok)throw Error(j.error_description||"Discord OAuth failed");const u=await fetch(API+"/users/@me",{headers:{Authorization:"Bearer "+j.access_token}});if(!u.ok)throw Error("Could not read Discord profile");return u.json();}
+async function setRole(uid,role,remove,env){const p=`/guilds/${env.DISCORD_GUILD_ID}/members/${uid}`;const check=await fetch(API+p,{headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN}});if(check.status===404)throw Error("Join the TrueLearners Discord server first, then try again.");if(!check.ok)throw Error("Could not check Discord membership");let r=await fetch(API+p+"/roles/"+role,{method:"PUT",headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN}});if(!r.ok)throw Error("Could not assign Discord role");if(remove&&remove!==role){r=await fetch(API+p+"/roles/"+remove,{method:"DELETE",headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN}});if(![204,404].includes(r.status)&&!r.ok)throw Error("Could not update Discord roles");}}
+async function microsoftToken(code,redirectUri,env){const tenant=env.MICROSOFT_TENANT_ID;const r=await fetch(`https://login.microsoftonline.com/${tenant}/oauth2/v2.0/token`,{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:env.MICROSOFT_CLIENT_ID,client_secret:env.MICROSOFT_CLIENT_SECRET,grant_type:"authorization_code",code,redirect_uri:redirectUri,scope:"openid profile email"})});const j=await r.json();if(!r.ok)throw Error(j.error_description||"Microsoft sign-in failed");return j;}
+function decodeJwt(t){const p=t.split(".")[1].replace(/-/g,"+").replace(/_/g,"/");return JSON.parse(decodeURIComponent(escape(atob(p))));}
+async function verifyMicrosoftIdToken(token,env){const c=decodeJwt(token);if(c.tid?.toLowerCase()!==env.MICROSOFT_TENANT_ID.toLowerCase()||c.aud!==env.MICROSOFT_CLIENT_ID||c.iss!==`https://login.microsoftonline.com/${env.MICROSOFT_TENANT_ID}/v2.0`||c.exp<Date.now()/1000||c.nonce!==env.__nonce)throw Error("Microsoft organization or sign-in check failed");const email=(c.preferred_username||c.email||"").toLowerCase();if(!email.endsWith("@truelearners.org"))throw Error("Please sign in with your @truelearners.org account.");return email;}
+async function storage(env,action,uid,payload={}){if(!env.STORAGE_API_URL||!env.STORAGE_API_KEY||!env.TOKEN_ENCRYPTION_KEY)throw Error("Outlook calendar storage is not configured yet.");const r=await fetch(env.STORAGE_API_URL.replace(/\/$/,"")+"/v1/storage",{method:"POST",headers:{Authorization:"Bearer "+env.STORAGE_API_KEY,"Content-Type":"application/json"},body:JSON.stringify({action,discord_user_id:String(uid),...payload})});const j=await r.json();if(!r.ok||j.error)throw Error(j.error||"Outlook storage unavailable");return j;}
+function b64bytes(s){return Uint8Array.from(atob(s),c=>c.charCodeAt(0));}
+function b64(s){return btoa(String.fromCharCode(...s));}
+async function encryptCache(text,env){const key=b64bytes(env.TOKEN_ENCRYPTION_KEY);if(key.length!==32)throw Error("TOKEN_ENCRYPTION_KEY must decode to 32 bytes");const iv=crypto.getRandomValues(new Uint8Array(12)),k=await crypto.subtle.importKey("raw",key,"AES-GCM",false,["encrypt"]);const ct=new Uint8Array(await crypto.subtle.encrypt({name:"AES-GCM",iv},k,new TextEncoder().encode(text)));const out=new Uint8Array(iv.length+ct.length);out.set(iv);out.set(ct,iv.length);return b64(out);}
+async function decryptCache(s,env){const raw=b64bytes(s),key=b64bytes(env.TOKEN_ENCRYPTION_KEY);if(key.length!==32||raw.length<29)throw Error("Saved Outlook token is invalid");const k=await crypto.subtle.importKey("raw",key,"AES-GCM",false,["decrypt"]);return new TextDecoder().decode(await crypto.subtle.decrypt({name:"AES-GCM",iv:raw.slice(0,12)},k,raw.slice(12)));}
+async function outlookAuthUrl(uid,env){const state=crypto.randomUUID()+crypto.randomUUID();await storage(env,"state_put",uid,{state,expires_at:Math.floor(Date.now()/1000)+600});const u=new URL(`https://login.microsoftonline.com/${env.MICROSOFT_TENANT_ID}/oauth2/v2.0/authorize`);u.search=new URLSearchParams({client_id:env.MICROSOFT_CLIENT_ID,response_type:"code",redirect_uri:env.OUTLOOK_REDIRECT_URI||base(env)+"/outlook/callback",response_mode:"query",scope:"openid profile email offline_access User.Read Calendars.ReadWrite",state,prompt:"select_account"});return u.toString();}
+async function getOutlookToken(uid,env){const con=(await storage(env,"connection_get",uid)).connection;if(!con)return null;const raw=JSON.parse(await decryptCache(con.encrypted_cache,env));let refresh=raw.refresh_token; if(!refresh){for(const a of Object.values(raw.Account||{})){const home=a.home_account_id;const tok=Object.values(raw.RefreshToken||{}).find(x=>x.home_account_id===home);if(tok?.secret){refresh=tok.secret;break;}}}if(!refresh)throw Error("Your Outlook connection needs to be set up again. Use /connectcalendar.");const r=await fetch(`https://login.microsoftonline.com/${env.MICROSOFT_TENANT_ID}/oauth2/v2.0/token`,{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:env.MICROSOFT_CLIENT_ID,client_secret:env.MICROSOFT_CLIENT_SECRET,grant_type:"refresh_token",refresh_token:refresh,scope:"openid profile email offline_access User.Read Calendars.ReadWrite"})});const j=await r.json();if(!r.ok)throw Error("Outlook token refresh failed");const cache=JSON.stringify({access_token:j.access_token,refresh_token:j.refresh_token||refresh,expires_at:Date.now()+j.expires_in*1000});await storage(env,"connection_put",uid,{encrypted_cache:await encryptCache(cache,env),account_email:con.account_email});return {token:j.access_token,connection:con};}
+async function createCalendarEvent(uid,meeting,topic,duration,env){const a=await getOutlookToken(uid,env);if(!a)throw Error("Your Outlook connection needs to be set up again. Use /connectcalendar.");const start=meeting.start_time?new Date(meeting.start_time):new Date(),end=new Date(start.getTime()+duration*60000);const r=await fetch(GRAPH+"/me/events",{method:"POST",headers:{Authorization:"Bearer "+a.token,"Content-Type":"application/json"},body:JSON.stringify({subject:topic,body:{contentType:"HTML",content:'<p>TrueLearners Zoom meeting</p><p><a href="'+meeting.join_url+'">Join Zoom meeting</a></p>'},start:{dateTime:start.toISOString(),timeZone:"UTC"},end:{dateTime:end.toISOString(),timeZone:"UTC"},location:{displayName:"Zoom"},transactionId:"truelearners-zoom-"+meeting.id+"-"+uid})});if(!r.ok)throw Error("Outlook calendar event could not be added");const e=await r.json();if(meeting.id&&e.id)await storage(env,"event_put",uid,{zoom_meeting_id:String(meeting.id),outlook_event_id:e.id});return a.connection.account_email;}
+async function zoomToken(env){const auth=btoa(env.ZOOM_CLIENT_ID+":"+env.ZOOM_CLIENT_SECRET);const r=await fetch("https://zoom.us/oauth/token?grant_type=account_credentials&account_id="+encodeURIComponent(env.ZOOM_ACCOUNT_ID),{method:"POST",headers:{Authorization:"Basic "+auth}});const j=await r.json();if(!r.ok)throw Error("Zoom authentication failed");return j.access_token;}
+async function zoomCreate(topic,duration,env){const t=await zoomToken(env),r=await fetch("https://api.zoom.us/v2/users/"+encodeURIComponent(env.ZOOM_USER_ID||"me")+"/meetings",{method:"POST",headers:{Authorization:"Bearer "+t,"Content-Type":"application/json"},body:JSON.stringify({topic,type:1,duration,settings:{join_before_host:false,waiting_room:true,host_video:false,participant_video:false,mute_upon_entry:true}})});const j=await r.json();if(!r.ok||!j.join_url||!j.start_url)throw Error("Zoom meeting creation failed");return j;}
+async function zoomSchedule(env){const t=await zoomToken(env),r=await fetch("https://api.zoom.us/v2/users/"+encodeURIComponent(env.ZOOM_USER_ID||"me")+"/meetings?type=scheduled&page_size=100",{headers:{Authorization:"Bearer "+t}}),j=await r.json();if(!r.ok)throw Error("Zoom schedule lookup failed");return (j.meetings||[]).filter(m=>m.start_time&&Date.parse(m.start_time)>=Date.now()).sort((a,b)=>Date.parse(a.start_time)-Date.parse(b.start_time)).slice(0,10);}
+async function moodleCourses(env){const u=new URL(env.MOODLE_URL.replace(/\/$/,"")+"/webservice/rest/server.php");u.search=new URLSearchParams({wstoken:env.MOODLE_TOKEN,wsfunction:"core_course_get_courses",moodlewsrestformat:"json"});const r=await fetch(u),d=await r.json();if(!r.ok||!Array.isArray(d))throw Error("Moodle course lookup failed");return d.filter(c=>Number(c.id)>1&&c.visible!==0);}
+function clean(s){return String(s||"").replace(/<[^>]*>/g," ").replace(/&nbsp;/g," ").replace(/&amp;/g,"&").replace(/\s+/g," ").trim().slice(0,850);}
+async function signature(req,body,env){const raw=env.DISCORD_PUBLIC_KEY;if(!raw)return false;const k=await crypto.subtle.importKey("raw",Uint8Array.from(raw.match(/.{2}/g).map(x=>parseInt(x,16))),{name:"Ed25519"},false,["verify"]);const sig=req.headers.get("X-Signature-Ed25519")||"",ts=req.headers.get("X-Signature-Timestamp")||"";const bytes=Uint8Array.from(sig.match(/.{2}/g)||[],x=>parseInt(x,16));return crypto.subtle.verify("Ed25519",k,bytes,new TextEncoder().encode(ts+body));}
+const eph=s=>({type:4,data:{content:s,flags:64}});
+async function verified(i,env){if(String(i.guild_id)!==String(env.DISCORD_GUILD_ID))return false;const roles=i.member?.roles||[];return roles.includes(String(env.MEMBER_ROLE_ID));}
+async function command(i,env){const name=i.data.name,uid=i.member?.user?.id||i.user?.id,opts=Object.fromEntries((i.data.options||[]).map(x=>[x.name,x.value]));if(!["verify","help","resources"].includes(name)&&!await verified(i,env))return eph("This command is for Verified Members. Use /verify to complete TrueLearners verification first.");
+try{
+if(name==="verify")return eph("Start or finish TrueLearners Discord verification here: "+base(env));
+if(name==="help")return eph("**TrueLearners bot commands**\n**Everyone:** /verify, /help, /resources\n**Verified Members:** /z, /schedule, /courses, /okta, /ping, /connectcalendar, /disconnectcalendar, /connections\nUse /verify if you still need access. Okta sign-in and MFA are handled by Okta.");
+if(name==="resources")return eph("**TrueLearners resources**\nWebsite and learning platform: https://truelearners.org\nUse /courses to browse the current Moodle course catalog (Verified Members).");
+if(name==="okta")return eph("**TrueLearners Okta**\n[Open your Okta app dashboard]("+((env.OKTA_ORG_URL||"https://truelearners.okta.com").replace(/\/$/,""))+"/app/UserHome)");
+if(name==="ping")return eph("Pong! TrueLearners bot is responding.");
+if(name==="courses"){const cs=await moodleCourses(env);return eph("**TrueLearners Courses**\n"+cs.slice(0,10).map(c=>"**"+esc(c.fullname||c.shortname)+"**\n"+(clean(c.summary)||"Open the course to see details.")+"\n"+base(env).replace("verify.truelearners.org","truelearners.org")+"/course/view.php?id="+c.id).join("\n\n")+(cs.length>10?"\nShowing 10 of "+cs.length+" visible courses.":""));}
+if(name==="schedule"){const ms=await zoomSchedule(env);return eph("**Upcoming TrueLearners Meetings**\n"+(ms.map(m=>"**"+esc(m.topic)+"** — <t:"+Math.floor(Date.parse(m.start_time)/1000)+":F>\n[Join meeting]("+m.join_url+")").join("\n\n")||"There are no upcoming scheduled Zoom meetings."));}
+if(name==="z"){const topic=opts.topic||"TrueLearners Meeting",duration=opts.duration||60,m=await zoomCreate(topic,duration,env);let cal="";try{const who=await createCalendarEvent(uid,m,topic,duration,env);cal="\n**Outlook calendar:** Added to "+who+".";}catch(e){cal="\n**Outlook calendar:** "+(e.message.includes("not configured")?"Not configured yet.":e.message);}await api(env,"/channels/"+i.channel_id+"/messages/callback",{method:"POST",body:JSON.stringify({})}).catch(()=>{});return {type:4,data:{content:"**Zoom meeting created: "+esc(topic)+"**\nMeeting ID: "+m.id+"\nDuration: "+duration+" minutes\n**Join here:** "+m.join_url+cal+"\nThe host link will be sent privately.",flags:0,allowed_mentions:{parse:[]}}};}
+if(name==="connectcalendar"){const url=await outlookAuthUrl(uid,env);return {type:4,data:{content:"Connect the Microsoft account whose **own calendar** should receive events. TrueLearners requests permission to create calendar events, not read your email. You can disconnect it any time with /disconnectcalendar.",flags:64,components:[{type:1,components:[{type:2,style:5,label:"Connect my Outlook calendar",url}]}]}};}
+if(name==="disconnectcalendar"){await storage(env,"connection_delete",uid);return eph("Your Outlook connection and saved meeting links have been removed from TrueLearners storage.");}
+if(name==="connections"){const c=(await storage(env,"connection_get",uid)).connection;return eph(c?"**Outlook calendar:** Connected ("+(c.account_email||"Microsoft account")+")\nUse /disconnectcalendar to remove the connection.":"**Outlook calendar:** Not connected\nUse /connectcalendar when you want /z to add meetings to your calendar.");}
+return eph("Unknown command. Use /help.");
+}catch(e){console.error("Command "+name,e.message);return eph("I couldn't complete that request right now. Please try again later.");}}
+export class DiscordGateway{
+ constructor(state,env){this.state=state;this.env=env;this.ws=null;this.timer=null;this.seq=null;this.sessionId=null;this.resumeUrl=null;this.stopped=true;this.lastBeatAck=true;}
+ async fetch(req){if(req.method==="POST"){const a=await req.json();if(a.action==="start"){this.stopped=false;await this.connect();return json({ok:true});}if(a.action==="stop"){this.stopped=true;clearInterval(this.timer);this.ws?.close();return json({ok:true});}}return json({connected:this.ws?.readyState===1,sessionId:this.sessionId});}
+ async connect(){if(this.stopped||!this.env.DISCORD_BOT_TOKEN||this.ws?.readyState===1)return;try{const ws=new WebSocket(this.resumeUrl||"wss://gateway.discord.gg/?v=10&encoding=json");this.ws=ws;ws.addEventListener("message",e=>this.message(JSON.parse(e.data)));ws.addEventListener("close",()=>{clearInterval(this.timer);if(!this.stopped)this.state.storage.setAlarm(Date.now()+7000);});ws.addEventListener("error",()=>ws.close());}catch(e){console.error("Gateway",e);this.state.storage.setAlarm(Date.now()+10000);}}
+ async alarm(){if(!this.stopped)await this.connect();}
+ message(p){if(p.s!==null)this.seq=p.s;if(p.op===10){clearInterval(this.timer);this.lastBeatAck=true;this.timer=setInterval(()=>{if(!this.lastBeatAck){this.ws?.close();return;}this.lastBeatAck=false;this.ws?.send(JSON.stringify({op:1,d:this.seq}));},p.d.heartbeat_interval);const d={token:this.env.DISCORD_BOT_TOKEN,intents:1|2|512,properties:{"$os":"cloudflare-workers","$browser":"truelearners","$device":"truelearners"}};this.ws.send(JSON.stringify(this.sessionId?{op:6,d:{token:d.token,session_id:this.sessionId,seq:this.seq}}:{op:2,d}));}if(p.op===11)this.lastBeatAck=true;if(p.op===1)this.ws?.send(JSON.stringify({op:1,d:this.seq}));if(p.op===7||p.op===9){this.ws?.close();return;}if(p.t==="READY"){this.sessionId=p.d.session_id;this.resumeUrl=p.d.resume_gateway_url+"?v=10&encoding=json";this.ensureChannel().catch(console.error);}if(p.t==="RESUMED")console.log("Discord Gateway resumed");if(p.t==="GUILD_MEMBER_ADD")this.join(p.d).catch(e=>console.error("member join",e));}
+ async ensureChannel(){const e=this.env,g=e.DISCORD_GUILD_ID;let channel;if(e.VERIFY_CHANNEL_ID){try{channel=await api(e,"/channels/"+e.VERIFY_CHANNEL_ID);}catch{}}if(!channel){const channels=await api(e,"/guilds/"+g+"/channels");channel=channels.find(c=>c.name==="verify"&&c.type===0);if(!channel)channel=await api(e,"/guilds/"+g+"/channels",{method:"POST",body:JSON.stringify({name:"verify",type:0,topic:"TrueLearners Discord verification"})});}const recent=await api(e,"/channels/"+channel.id+"/messages?limit=30").catch(()=>[]);if(recent.some(m=>m.author?.id===e.DISCORD_CLIENT_ID&&m.content?.includes("TrueLearners verification portal")))return;await api(e,"/channels/"+channel.id+"/messages",{method:"POST",body:JSON.stringify({content:"**Welcome to the TrueLearners Discord Server!**\nTo access the community, verify with your @truelearners.org account or register your interest using the portal below.\n\n"+base(e),components:[{type:1,components:[{type:2,style:5,label:"Open verification portal",url:base(e)}]}]})});}
+ async join(m){const e=this.env,g=e.DISCORD_GUILD_ID;if(String(m.guild_id)!==String(g))return;if(e.UNVERIFIED_ROLE_ID)await api(e,`/guilds/${g}/members/${m.user.id}/roles/${e.UNVERIFIED_ROLE_ID}`,{method:"PUT",body:"{}"});try{const c=await api(e,"/users/@me/channels",{method:"POST",body:JSON.stringify({recipient_id:m.user.id})});await api(e,"/channels/"+c.id+"/messages",{method:"POST",body:JSON.stringify({content:"Welcome to TrueLearners! Please verify your organization account or register your interest here: "+base(e)})});}catch(e){console.log("Welcome DM unavailable",e.message);}}
 }
-async function verifySignature(request,env,body) {
- const key=await crypto.subtle.importKey("raw",hex(env.DISCORD_PUBLIC_KEY),{name:"Ed25519"},false,["verify"]);
- return crypto.subtle.verify("Ed25519",key,hex(request.headers.get("X-Signature-Ed25519")||""),new TextEncoder().encode((request.headers.get("X-Signature-Timestamp")||"")+body));
-}
-function hex(s){if(!s||s.length%2) return new Uint8Array();const a=new Uint8Array(s.length/2);for(let i=0;i<a.length;i++)a[i]=parseInt(s.slice(i*2,i*2+2),16);return a;}
-async function isVerified(env,userId,guildId) {
- if(String(guildId)!==String(env.DISCORD_GUILD_ID)) return false;
- const member=await discord(env,`/guilds/${env.DISCORD_GUILD_ID}/members/${userId}`);
- return (member.roles||[]).includes(String(env.MEMBER_ROLE_ID));
-}
-async function zoomToken(env){
- const auth=btoa(env.ZOOM_CLIENT_ID+":"+env.ZOOM_CLIENT_SECRET);
- const r=await fetch("https://zoom.us/oauth/token?grant_type=account_credentials&account_id="+encodeURIComponent(env.ZOOM_ACCOUNT_ID),{method:"POST",headers:{Authorization:"Basic "+auth}});
- const j=await r.json();if(!r.ok)throw new Error("Zoom auth failed: "+JSON.stringify(j));return j.access_token;
-}
-async function zoomCreate(env,topic,duration=60){
- const token=await zoomToken(env),r=await fetch("https://api.zoom.us/v2/users/"+encodeURIComponent(env.ZOOM_USER_ID||"me")+"/meetings",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({topic,type:1,duration,settings:{join_before_host:false,waiting_room:true,host_video:false,participant_video:false,mute_upon_entry:true}})});
- const j=await r.json();if(!r.ok)throw new Error("Zoom meeting failed: "+JSON.stringify(j));return j;
-}
-async function zoomSchedule(env){
- const token=await zoomToken(env),r=await fetch("https://api.zoom.us/v2/users/"+encodeURIComponent(env.ZOOM_USER_ID||"me")+"/meetings?type=scheduled&page_size=100",{headers:{Authorization:"Bearer "+token}});
- const j=await r.json();if(!r.ok)throw new Error("Zoom schedule failed");return (j.meetings||[]).filter(m=>m.start_time&&Date.parse(m.start_time)>=Date.now()).sort((a,b)=>Date.parse(a.start_time)-Date.parse(b.start_time)).slice(0,10);
-}
-async function courses(env){
- const u=new URL(env.MOODLE_URL.replace(/\/$/,"")+"/webservice/rest/server.php");
- u.searchParams.set("wstoken",env.MOODLE_TOKEN);u.searchParams.set("wsfunction","core_course_get_courses");u.searchParams.set("moodlewsrestformat","json");
- const r=await fetch(u),data=await r.json();if(!r.ok||!Array.isArray(data))throw new Error("Moodle course lookup failed");
- return data.filter(c=>Number(c.id)>1&&c.visible!==0).slice(0,12);
-}
-async function handleCommand(i,env){
- const name=i.data?.name, user=i.member?.user||i.user, guild=i.guild_id, uid=user?.id;
- const everyone=["verify","help","resources"];
- if(!everyone.includes(name)&&!await isVerified(env,uid,guild)) return ephemeral("This command is for Verified Members. Use /verify to complete TrueLearners verification first.");
- try {
-  if(name==="verify") return ephemeral("Start or finish TrueLearners Discord verification here: "+(env.PUBLIC_BASE_URL||"https://verify.truelearners.org"));
-  if(name==="help") return ephemeral("**TrueLearners bot commands**\n**Everyone:** /verify, /help, /resources\n**Verified Members:** /z, /schedule, /courses, /okta, /ping, /connectcalendar, /disconnectcalendar, /connections\nUse /verify if you still need access.");
-  if(name==="resources") return ephemeral("**TrueLearners resources**\nWebsite and learning platform: https://truelearners.org\nUse /courses to browse the current Moodle course catalog.");
-  if(name==="okta") return ephemeral("**TrueLearners Okta**\nhttps://"+(env.OKTA_ORG_URL||"truelearners.okta.com")+"/app/UserHome");
-  if(name==="ping") return ephemeral("Pong! TrueLearners bot is responding.");
-  if(name==="courses"){
-   const list=await courses(env);return ephemeral("**TrueLearners courses**\n"+(list.map(c=>"• **"+c.fullname+"**"+(c.shortname?" ("+c.shortname+")":"")).join("\n")||"No visible courses found."));
-  }
-  if(name==="z"){
-   const meeting=await zoomCreate(env,"TrueLearners Meeting",60);
-   return ephemeral("**Your Zoom meeting is ready!**\nJoin: "+meeting.join_url+"\nHost: "+meeting.start_url);
-  }
-  if(name==="schedule"){
-   const list=await zoomSchedule(env);return ephemeral("**Upcoming TrueLearners Zoom meetings**\n"+(list.map(m=>"• **"+m.topic+"** — "+new Date(m.start_time).toLocaleString()+"\n"+m.join_url).join("\n")||"There are no upcoming scheduled Zoom meetings."));
-  }
-  if(["connectcalendar","disconnectcalendar","connections"].includes(name)){
-   return ephemeral("Outlook calendar linking is being moved to the Cloudflare portal. Open https://verify.truelearners.org to manage your connection. Existing saved connections have not been changed.");
-  }
-  return ephemeral("Unknown command. Use /help.");
- } catch(e){console.error(name,e.message);return ephemeral("I couldn't complete that request right now. Please try again later.");}
-}
-export class DiscordGateway {
- constructor(state,env){this.state=state;this.env=env;this.ws=null;this.heartbeat=null;this.seq=null;this.sessionId=null;this.resumeUrl=null;this.stopped=false;}
- async fetch(request){
-  if(request.method==="POST"){const msg=await request.json();if(msg.action==="start"){this.stopped=false;this.connect();return json({ok:true});}if(msg.action==="stop"){this.stopped=true;this.ws?.close();return json({ok:true});}}
-  return json({ok:true,connected:this.ws?.readyState===1,sessionId:this.sessionId});
- }
- async connect(){
-  if(this.stopped||!this.env.DISCORD_BOT_TOKEN)return;
-  try{
-   const url=this.resumeUrl||"wss://gateway.discord.gg/?v=10&encoding=json";
-   const ws=new WebSocket(url);this.ws=ws;
-   ws.addEventListener("message",e=>this.onMessage(JSON.parse(e.data)));
-   ws.addEventListener("close",()=>{if(!this.stopped)setTimeout(()=>this.connect(),5000);});
-   ws.addEventListener("error",()=>ws.close());
-  }catch(e){console.error("Gateway connect",e);if(!this.stopped)setTimeout(()=>this.connect(),10000);}
- }
- onMessage(p){
-  if(p.s!==null)this.seq=p.s;
-  if(p.op===10){const interval=p.d.heartbeat_interval;this.heartbeat=setInterval(()=>{if(this.ws?.readyState===1)this.ws.send(JSON.stringify({op:1,d:this.seq}));},interval);this.ws.send(JSON.stringify({op:2,d:{token:this.env.DISCORD_BOT_TOKEN,intents:1|2|512,properties:{"$os":"cloudflare-workers","$browser":"truelearners","$device":"truelearners"},...(this.sessionId?{presence:{status:"online"}}:{})}}));}
-  if(p.op===1)this.ws?.send(JSON.stringify({op:1,d:this.seq}));
-  if(p.op===7||p.op===9){this.ws?.close();return;}
-  if(p.t==="READY"){this.sessionId=p.d.session_id;this.resumeUrl=p.d.resume_gateway_url+"?v=10&encoding=json";}
-  if(p.t==="RESUMED")console.log("Discord Gateway resumed");
-  if(p.t==="GUILD_MEMBER_ADD")this.memberJoin(p.d).catch(e=>console.error("member join",e));
- }
- async memberJoin(member){
-  const env=this.env,guild=env.DISCORD_GUILD_ID;
-  if(String(member.guild_id)!==String(guild))return;
-  if(env.UNVERIFIED_ROLE_ID)await discord(env,`/guilds/${guild}/members/${member.user.id}/roles/${env.UNVERIFIED_ROLE_ID}`,{method:"PUT",body:"{}"});
-  const msg="Welcome to TrueLearners! Please complete Discord verification here: "+(env.PUBLIC_BASE_URL||"https://verify.truelearners.org");
-  try{await discord(env,"/users/@me/channels",{method:"POST",body:JSON.stringify({recipient_id:member.user.id})}).then(ch=>discord(env,`/channels/${ch.id}/messages`,{method:"POST",body:JSON.stringify({content:msg})}));}catch(e){console.log("Welcome DM unavailable",e.message);}
- }
-}
-export default {
- async fetch(request,env){
-  const url=new URL(request.url);
-  if(url.pathname==="/health")return json({ok:true,service:"truelearners-cloudflare",bot:"gateway-durable-object"});
-  if(url.pathname==="/discord/interactions"&&request.method==="POST"){
-   const body=await request.text();try{if(!await verifySignature(request,env,body))return new Response("invalid signature",{status:401});}catch{return new Response("signature verification unavailable",{status:401});}
-   const i=JSON.parse(body);if(i.type===1)return json({type:1});
-   if(i.type===2)return json(await handleCommand(i,env));
-   return json({type:5});
-  }
-  if(url.pathname==="/admin/register-commands"&&request.method==="POST"){
-   if(request.headers.get("Authorization")!=="Bearer "+env.ADMIN_SETUP_TOKEN)return new Response("Unauthorized",{status:401});
-   const r=await discord(env,`/applications/${env.DISCORD_CLIENT_ID}/guilds/${env.DISCORD_GUILD_ID}/commands`,{method:"PUT",body:JSON.stringify(commands)});
-   return json({ok:true,registered:r.length});
-  }
-  if(url.pathname==="/admin/start-gateway"&&request.method==="POST"){
-   if(request.headers.get("Authorization")!=="Bearer "+env.ADMIN_SETUP_TOKEN)return new Response("Unauthorized",{status:401});
-   const id=env.DISCORD_GATEWAY.idFromName("truelearners-main");await env.DISCORD_GATEWAY.get(id).fetch("https://gateway.internal/",{method:"POST",body:JSON.stringify({action:"start"})});return json({ok:true});
-  }
-  if(url.pathname==="/admin/gateway") {const id=env.DISCORD_GATEWAY.idFromName("truelearners-main");return env.DISCORD_GATEWAY.get(id).fetch("https://gateway.internal/");}
-  if(url.pathname==="/")return new Response("TrueLearners verification service",{headers:{"content-type":"text/plain"}});
-  return new Response("Not found",{status:404});
+export default{
+ async fetch(req,env){
+ const u=new URL(req.url),path=u.pathname;
+ if(path==="/health")return json({status:"ok",service:"TrueLearners Verify"});
+ if(path==="/")return page("Welcome! Verify your TrueLearners account to access member channels, or register your interest in joining.",true,"",env);
+ if(path==="/start"||path==="/interest"){const state=crypto.randomUUID()+crypto.randomUUID(),purpose=path==="/start"?"verify":"interest";const url=new URL("https://discord.com/oauth2/authorize");url.search=new URLSearchParams({client_id:env.DISCORD_CLIENT_ID,redirect_uri:env.DISCORD_REDIRECT_URI,response_type:"code",scope:"identify",state});return setSession(redirect(url.toString()),{state,purpose},env);}
+ if(path==="/discord/callback"){const s=await getSession(req,env);if(u.searchParams.get("error"))return clearSession(page("Discord sign-in was cancelled. You can try again.",true,u.searchParams.get("error"),env));if(!s.state||u.searchParams.get("state")!==s.state)return clearSession(page("The sign-in session expired. Please start again.",true,"Security check failed.",env));try{const user=await oauthDiscord(u.searchParams.get("code")||"",env);if(s.purpose==="interest"){await setRole(user.id,env.INTERESTED_ROLE_ID,env.UNVERIFIED_ROLE_ID,env);return clearSession(page("You're registered as interested! You now have access to the limited community channels.",false,"",env));}const ms=crypto.randomUUID()+crypto.randomUUID(),nonce=crypto.randomUUID();const auth=new URL(`https://login.microsoftonline.com/${env.MICROSOFT_TENANT_ID}/oauth2/v2.0/authorize`);auth.search=new URLSearchParams({client_id:env.MICROSOFT_CLIENT_ID,response_type:"code",redirect_uri:env.MICROSOFT_REDIRECT_URI,response_mode:"query",scope:"openid profile email",state:ms,nonce,prompt:"select_account"});return setSession(redirect(auth.toString()),{discord_user_id:user.id,microsoft_state:ms,nonce,purpose:"verify"},env);}catch(e){return clearSession(page("We couldn't complete Discord sign-in. Please try again.",true,e.message,env));}}
+ if(path==="/microsoft/callback"){const s=await getSession(req,env);if(u.searchParams.get("error"))return clearSession(page("Microsoft sign-in was cancelled or could not be completed.",true,u.searchParams.get("error_description")||u.searchParams.get("error"),env));if(!s.microsoft_state||u.searchParams.get("state")!==s.microsoft_state||!s.discord_user_id)return clearSession(page("The sign-in session expired. Please start again.",true,"Security check failed.",env));try{const token=await microsoftToken(u.searchParams.get("code")||"",env.MICROSOFT_REDIRECT_URI,env);const email=await verifyMicrosoftIdToken(token.id_token,{...env,__nonce:s.nonce});await setRole(s.discord_user_id,env.MEMBER_ROLE_ID,env.UNVERIFIED_ROLE_ID,env);await fetch(API+`/guilds/${env.DISCORD_GUILD_ID}/members/${s.discord_user_id}/roles/${env.INTERESTED_ROLE_ID}`,{method:"DELETE",headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN}});return clearSession(page("Verification successful! Your Verified Member role has been assigned. Welcome to TrueLearners!",false,"",env));}catch(e){return clearSession(page("Microsoft could not verify this account. Please try again.",true,e.message,env));}}
+ if(path==="/outlook/callback"){if(u.searchParams.get("error"))return page("Outlook connection was cancelled or could not be completed.",false,u.searchParams.get("error_description")||u.searchParams.get("error"),env);try{const st=await storage(env,"state_take","0",{state:u.searchParams.get("state")||""});if(!st.found)return page("This Outlook connection link expired or was already used. Please start again with /connectcalendar.",false,"Security check failed.",env);const uid=st.discord_user_id,token=await microsoftToken(u.searchParams.get("code")||"",env.OUTLOOK_REDIRECT_URI||base(env)+"/outlook/callback",env);if(!token.access_token||!token.refresh_token)throw Error("Microsoft did not return calendar access.");const claims=decodeJwt(token.id_token),email=(claims.preferred_username||claims.email||"Microsoft account").toLowerCase();const cache=JSON.stringify({access_token:token.access_token,refresh_token:token.refresh_token,expires_at:Date.now()+token.expires_in*1000});await storage(env,"connection_put",uid,{encrypted_cache:await encryptCache(cache,env),account_email:email});return page("Your Outlook calendar is now connected to your Discord account. You can close this page and return to Discord.",false,"",env);}catch(e){return page("We couldn't connect your Outlook calendar. Please start again with /connectcalendar.",false,e.message,env);}}
+ if(path==="/discord/interactions"&&req.method==="POST"){const body=await req.text();try{if(!await signature(req,body,env))return new Response("invalid signature",{status:401});}catch{return new Response("signature verification unavailable",{status:401});}const i=JSON.parse(body);if(i.type===1)return json({type:1});if(i.type===2)return json(await command(i,env));return json({type:5});}
+ if(path==="/admin/register-commands"&&req.method==="POST"){if(req.headers.get("Authorization")!=="Bearer "+env.ADMIN_SETUP_TOKEN)return new Response("Unauthorized",{status:401});const r=await api(env,`/applications/${env.DISCORD_CLIENT_ID}/guilds/${env.DISCORD_GUILD_ID}/commands`,{method:"PUT",body:JSON.stringify(cmds)});return json({ok:true,registered:r.length});}
+ if(path==="/admin/start-gateway"&&req.method==="POST"){if(req.headers.get("Authorization")!=="Bearer "+env.ADMIN_SETUP_TOKEN)return new Response("Unauthorized",{status:401});const id=env.DISCORD_GATEWAY.idFromName("truelearners-main");return env.DISCORD_GATEWAY.get(id).fetch("https://gateway.internal/",{method:"POST",body:JSON.stringify({action:"start"})});}
+ if(path==="/admin/gateway"){const id=env.DISCORD_GATEWAY.idFromName("truelearners-main");return env.DISCORD_GATEWAY.get(id).fetch("https://gateway.internal/");}
+ return new Response("Not found",{status:404});
  },
- async scheduled(controller,env,ctx){/* HCB polling and Zoom reminders intentionally disabled. */}
+ async scheduled(){/* HCB polling and Zoom reminders intentionally remain disabled. */}
 };
