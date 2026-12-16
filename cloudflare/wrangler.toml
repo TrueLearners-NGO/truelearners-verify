@@ -14,3 +14,7 @@ new_sqlite_classes = ["DiscordGateway"]
 binding = "DB"
 database_name = "truelearners-discord-data"
 database_id = "8dce4d65-259f-436f-9667-6b4d39cf73f3"
+
+[vars]
+CF_ACCESS_TEAM_DOMAIN = "late-wave-c2d9.cloudflareaccess.com"
+CF_ACCESS_AUD = "15053d1ecc10203d632af164c74ee43670e7bddb922a1330d0c537ff31b47c88"
